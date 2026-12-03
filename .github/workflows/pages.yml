@@ -1,0 +1,70 @@
+name: Deploy gomaOS to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - name: Install Rust (wasm32 target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build engine (wasm)
+        working-directory: core
+        run: cargo build --release --target wasm32-unknown-unknown --lib
+      - name: Download Alpine assets (kernel package + minirootfs)
+        run: |
+          curl -fsSLO https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/linux-virt-6.6.142-r0.apk
+          curl -fsSLO https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/aarch64/alpine-minirootfs-3.20.9-aarch64.tar.gz
+      - name: Extract kernel Image from vmlinuz-virt
+        run: |
+          mkdir -p apkx site
+          tar -xzf linux-virt-6.6.142-r0.apk -C apkx
+          python3 fixtures/extract_image.py apkx/boot/vmlinuz-virt site/Image-6.6.142-virt
+      - name: Build initramfs (base + kernel modules + /init)
+        run: |
+          python3 fixtures/make_base_initramfs.py alpine-minirootfs-3.20.9-aarch64.tar.gz fixtures/initramfs.cpio.gz
+          python3 fixtures/stage_modules.py apkx staging
+          python3 fixtures/make_initramfs_p3.py staging site/initramfs-p3.cpio.gz
+          grep -a -c GOMA_OS_INIT_REACHED site/initramfs-p3.cpio.gz || true
+          python3 - <<'EOF'
+          import gzip
+          raw = gzip.open('site/initramfs-p3.cpio.gz','rb').read()
+          assert b'GOMA_OS_INIT_REACHED' in raw, 'init marker missing'
+          assert b'simpledrm' in raw, 'simpledrm module missing'
+          print('initramfs sanity check OK:', len(raw), 'bytes raw')
+          EOF
+      - name: Assemble site
+        run: |
+          cp index.html site/
+          cp core/target/wasm32-unknown-unknown/release/goma_core.wasm site/
+          ls -la site/
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

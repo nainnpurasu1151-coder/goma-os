@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>ごまOS (P3) — ブラウザで動く自作ARM64エンジン + Linux</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; background: #111; color: #ddd; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  #status { font-family: monospace; font-size: 13px; color: #9c9; margin: 8px 0; white-space: pre-wrap; }
+  #screen { border: 1px solid #444; background: #000; max-width: 100%; }
+  #uart { background: #000; color: #ccc; font-size: 11px; line-height: 1.35;
+          padding: 8px; height: 220px; overflow-y: auto; white-space: pre-wrap;
+          border: 1px solid #333; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .note { color: #888; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>ごまOS (P3) — 自作ARM64エンジンで Linux を起動</h1>
+<div id="status">読み込み中…</div>
+<div class="row">
+  <canvas id="screen" width="1024" height="768"></canvas>
+</div>
+<p class="note">キーボードはこのページにフォーカスがある間、ゲストへ届きます（virtio-input 経由）。
+下はシリアルコンソール（ttyAMA0）のログです。画面側コンソールは tty0 です。</p>
+<div id="uart"></div>
+
+<script>
+"use strict";
+// KeyboardEvent.code -> Linux 入力イベントコード (KEY_*)
+const KEYMAP = {
+  Escape: 1,
+  Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6, Digit6: 7,
+  Digit7: 8, Digit8: 9, Digit9: 10, Digit0: 11,
+  Minus: 12, Equal: 13, Backspace: 14, Tab: 15,
+  KeyQ: 16, KeyW: 17, KeyE: 18, KeyR: 19, KeyT: 20, KeyY: 21, KeyU: 22,
+  KeyI: 23, KeyO: 24, KeyP: 25, BracketLeft: 26, BracketRight: 27,
+  Enter: 28, ControlLeft: 29,
+  KeyA: 30, KeyS: 31, KeyD: 32, KeyF: 33, KeyG: 34, KeyH: 35, KeyJ: 36,
+  KeyK: 37, KeyL: 38, Semicolon: 39, Quote: 40, Backquote: 41,
+  ShiftLeft: 42, Backslash: 43,
+  KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48, KeyN: 49, KeyM: 50,
+  Comma: 51, Period: 52, Slash: 53, ShiftRight: 54,
+  NumpadMultiply: 55, AltLeft: 56, Space: 57, CapsLock: 58,
+  F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66,
+  F9: 67, F10: 68, NumLock: 69, ScrollLock: 70,
+  Numpad7: 71, Numpad8: 72, Numpad9: 73, NumpadSubtract: 74,
+  Numpad4: 75, Numpad5: 76, Numpad6: 77, NumpadAdd: 78,
+  Numpad1: 79, Numpad2: 80, Numpad3: 81, Numpad0: 82, NumpadDecimal: 83,
+  F11: 87, F12: 88, NumpadEnter: 96, ControlRight: 97, NumpadDivide: 98,
+  AltRight: 100, Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105,
+  ArrowRight: 106, End: 107, ArrowDown: 108, PageDown: 109,
+  Insert: 110, Delete: 111, MetaLeft: 125, MetaRight: 126,
+};
+
+const statusEl = document.getElementById("status");
+const uartEl = document.getElementById("uart");
+const canvas = document.getElementById("screen");
+const ctx = canvas.getContext("2d");
+
+let ex = null;      // wasm exports
+let mem = null;     // wasm memory
+let booted = false;
+let stopped = false;
+let uartShown = 0;
+const bootWallStart = performance.now();
+
+function setStatus(extra) {
+  const inst = Number(ex.goma_instructions());
+  const secs = (performance.now() - bootWallStart) / 1000;
+  const mips = secs > 0 ? (inst / secs / 1e6).toFixed(2) : "0.00";
+  statusEl.textContent =
+    `実行命令数: ${inst.toLocaleString()} / 経過 ${secs.toFixed(1)}s / 平均 ${mips} M命令/秒` +
+    (extra ? `\n${extra}` : "");
+}
+
+function refreshUart() {
+  const len = ex.goma_uart_len();
+  if (len === uartShown) return;
+  const ptr = ex.goma_uart_ptr();
+  const bytes = new Uint8Array(mem.buffer, ptr, len);
+  const text = new TextDecoder().decode(bytes.slice(uartShown));
+  uartShown = len;
+  uartEl.textContent += text;
+  if (uartEl.textContent.length > 200000) {
+    uartEl.textContent = uartEl.textContent.slice(-150000);
+  }
+  uartEl.scrollTop = uartEl.scrollHeight;
+}
+
+function present() {
+  const ptr = ex.goma_present();
+  if (!ptr) return;
+  const w = ex.goma_fb_width(), h = ex.goma_fb_height();
+  const data = new Uint8ClampedArray(new Uint8Array(mem.buffer, ptr, w * h * 4));
+  ctx.putImageData(new ImageData(data, w, h), 0, 0);
+}
+
+function runChunk() {
+  if (stopped) return;
+  const deadline = performance.now() + 40; // 1チャンク最大40msで応答性を保つ
+  while (performance.now() < deadline) {
+    const rc = ex.goma_run_slice(200000);
+    if (rc === 1) { stopped = true; setStatus("ゲストが停止しました (Halted)"); }
+    if (rc < 0)  { stopped = true; setStatus(`エンジンがエラーで止まりました (rc=${rc})。UARTログを確認してください`); }
+    if (stopped) break;
+  }
+  present();
+  refreshUart();
+  setStatus();
+  if (!stopped) setTimeout(runChunk, 0);
+}
+
+async function loadIntoWasm(url) {
+  const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const ptr = ex.goma_alloc(buf.length);
+  new Uint8Array(mem.buffer, ptr, buf.length).set(buf);
+  return [ptr, buf.length];
+}
+
+async function main() {
+  const wasmBytes = await (await fetch(
+    "./goma_core.wasm")).arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  ex = instance.exports;
+  mem = ex.memory;
+
+  statusEl.textContent = "カーネルと initramfs を読み込み中…";
+  const [imgPtr, imgLen] = await loadIntoWasm("./Image-6.6.142-virt");
+  const [irdPtr, irdLen] = await loadIntoWasm("./initramfs-p3.cpio.gz");
+  const rc = ex.goma_boot(imgPtr, imgLen, irdPtr, irdLen);
+  ex.goma_free(imgPtr, imgLen);
+  ex.goma_free(irdPtr, irdLen);
+  if (rc !== 0) {
+    statusEl.textContent = `起動準備に失敗しました (rc=${rc})`;
+    return;
+  }
+  booted = true;
+  statusEl.textContent = "起動中…（数分かかります）";
+  runChunk();
+}
+
+window.addEventListener("keydown", (e) => {
+  if (!booted) return;
+  const code = KEYMAP[e.code];
+  if (code === undefined) return;
+  e.preventDefault();
+  ex.goma_key(code, 1);
+});
+window.addEventListener("keyup", (e) => {
+  if (!booted) return;
+  const code = KEYMAP[e.code];
+  if (code === undefined) return;
+  e.preventDefault();
+  ex.goma_key(code, 0);
+});
+
+main().catch((e) => { statusEl.textContent = "初期化エラー: " + e; });
+</script>
+</body>
+</html>

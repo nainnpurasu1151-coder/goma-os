@@ -1,0 +1,19 @@
+[package]
+name = "goma-core"
+version = "0.1.0"
+edition = "2021"
+
+# ごまOS 自作エンジンの骨格。
+# 設計の正本は ../DESIGN.md であり、このクレートのモジュール構成は
+# 設計書の層構造（machine / cpu / personality）をそのまま写したものである。
+# 将来 wasm32 ターゲットでビルドし、ホスト境界（ブラウザ）は別に置く。
+# このクレート自体はホスト環境に依存しない純粋なエンジン層のみを含む。
+
+[lib]
+name = "goma_core"
+path = "src/lib.rs"
+# cdylib は wasm32 ホスト境界（src/wasm.rs）用。rlib は通常のライブラリ利用。
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# 骨格の段階では外部依存を持たない。

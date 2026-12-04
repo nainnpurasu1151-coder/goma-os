@@ -717,9 +717,45 @@ impl Arm64Core {
                 d
             }
         };
+        // プロファイル計測（観測専用、§4.5。有効時のみ）
+        let prof_on = self.prof.is_some();
+        let jit_on = self.jit.is_some();
+        if prof_on {
+            let mut p = self.prof.as_ref().unwrap().borrow_mut();
+            p.total += 1;
+            p.class_counts[super::prof_class_of(&decoded)] += 1;
+            p.variant_counts[super::prof_variant(&decoded).0] += 1;
+            if !p.in_block {
+                p.cur_block_start = insn_pc;
+                p.cur_block_len = 0;
+                p.in_block = true;
+            }
+            p.cur_block_len += 1;
+        }
         // 既定の次PC。分岐・例外・ERETが上書きする。
         self.pc = insn_pc.wrapping_add(4);
-        self.exec(bus, decoded, insn_pc, budget)
+        let result = self.exec(bus, decoded, insn_pc, budget);
+        if prof_on || jit_on {
+            // ブロック終了判定： 制御移転（次PCが直後でない）、システム／例外生成
+            // 命令、または Executed 以外の結果（WFI早送り・停止）。
+            let ended = self.pc != insn_pc.wrapping_add(4)
+                || matches!(decoded, Decoded::System { .. } | Decoded::ExcGen { .. })
+                || !matches!(result, Ok(StepResult::Executed));
+            if jit_on {
+                // 次PCがブロック開始候補（リーダ）かどうか（JIT形成の契機）
+                self.jit_leader = ended;
+            }
+            if ended && prof_on {
+                let mut p = self.prof.as_ref().unwrap().borrow_mut();
+                let (start, len) = (p.cur_block_start, p.cur_block_len);
+                let e = p.blocks.entry(start).or_insert([0, 0]);
+                e[0] += 1;
+                e[1] += len;
+                p.in_block = false;
+                p.cur_block_len = 0;
+            }
+        }
+        result
     }
 
     fn undefined(&mut self, _word: u32) -> StepResult {
@@ -812,13 +848,16 @@ impl Arm64Core {
                 let src = self.reg(rn);
                 let dst = self.reg(rd);
                 // フィールド形状（ARM ARM BitfieldMove）:
-                //   imms >= immr: 抽出形。src[imms:immr] を取り出す。
+                //   imms >= immr: 抽出形。src[imms:immr] を取り出し、宛先の
+                //     位置は opc によらず常に 0（BFXIL/SBFX/UBFX の形。
+                //     旧実装は BFM だけ immr の位置へ置く誤りがあった。
+                //     Unicorn の実測で確定： tests/jit.rs の BF_VECTORS）。
                 //   imms <  immr: シフト形。src[imms:0] を位置 (w-immr) へ置く。
                 let ones = |n: u32| -> u64 {
                     if n >= 64 { u64::MAX } else { (1u64 << n) - 1 }
                 };
                 let (width, src_lsb, dst_lsb) = if imms >= immr {
-                    (imms - immr + 1, immr, if opc == 1 { immr } else { 0 })
+                    (imms - immr + 1, immr, 0)
                 } else {
                     (imms + 1, 0, w - immr)
                 };
@@ -1009,13 +1048,29 @@ impl Arm64Core {
                 let b = self.reg(rm);
                 let r = match opcode {
                     2 => {
-                        if b == 0 { 0 } else if is32 { ((a as u32) / (b as u32)) as u64 } else { a / b }
+                        // 32ビット形の除数は下位32ビットだけが意味を持つ
+                        // （上位に値が残っていても 0 除算として扱うのが実機の
+                        // 意味論。64ビット全体で判定すると除数が化けて
+                        // ゼロ除算パニックになるバグがあった）
+                        if is32 {
+                            let d = b as u32;
+                            if d == 0 { 0 } else { ((a as u32) / d) as u64 }
+                        } else if b == 0 {
+                            0
+                        } else {
+                            a / b
+                        }
                     }
                     3 => {
-                        if b == 0 {
+                        if is32 {
+                            let d = b as i32;
+                            if d == 0 {
+                                0
+                            } else {
+                                ((a as i32).wrapping_div(d)) as u32 as u64
+                            }
+                        } else if b == 0 {
                             0
-                        } else if is32 {
-                            ((a as i32).wrapping_div(b as i32)) as u32 as u64
                         } else {
                             (a as i64).wrapping_div(b as i64) as u64
                         }
@@ -1316,8 +1371,15 @@ impl Arm64Core {
     ) -> Result<StepResult> {
         match (op1, crn) {
             (0, 8) => {
-                // TLBI： 全消去で全変種をカバーする（意味論的に安全な近似）
-                self.tlb.clear();
+                // TLBI： インタプリタTLBは全変種で全消去する（キャッシュの
+                // 全消去は常に安全）。JIT側は第3段で精密化した： VA単位の
+                // 変種は該当ページのブロックだけを落とし、それ以外
+                // （全体・ASID単位・分類不能）はエポック前進で従来どおり
+                // 全ブロックを到達不能にする。
+                self.jit_note_tlbi(crm, op2);
+                self.flush_tlb();
+                let operand = self.reg(rt);
+                self.jit_tlbi(crm, op2, operand);
             }
             (0, 7) if crm == 8 => {
                 // AT
@@ -1332,7 +1394,20 @@ impl Arm64Core {
                 self.at_translate(bus, va, write, el0)?;
             }
             (0, 7) if crm == 5 => {
-                // IC： キャッシュが無いモデルでは no-op が正しい
+                // IC： 命令キャッシュが無いモデルではゲスト意味論上 no-op が
+                // 正しい。ただし JIT のブロックは命令バイト列のキャッシュ
+                // であり、IC IVAU は「このVAの命令が変わった可能性」を
+                // ゲストが知らせるアーキテクチャ上の合図（別名VA経由で
+                // コードを書き換えた場合の正規の通知経路）なので、
+                // 該当ページのブロックだけ落とす。全面形
+                // （IALLUIS / IALLU）はエポック前進で受ける。
+                match op2 {
+                    1 => {
+                        let va = self.reg(rt);
+                        self.jit_drop_page(va >> 12);
+                    }
+                    _ => self.jit_bump_epoch(),
+                }
             }
             (0, 7) => {
                 // DC（op1=0側： IVAC/ISW/CVAC/CSW/CIVAC/CISW/CVAP/CVADP と
@@ -1367,7 +1442,7 @@ impl Arm64Core {
 
 /// ロード結果の整形方法。
 #[derive(Clone, Copy, PartialEq)]
-enum LoadForm {
+pub(crate) enum LoadForm {
     Zero,
     SignTo32,
     SignTo64,
@@ -1392,7 +1467,7 @@ impl Arm64Core {
         false
     }
 
-    fn iss_for(size_log2: u32, sign: bool, rt: u32, is64_dest: bool, acquire: bool) -> u64 {
+    pub(crate) fn iss_for(size_log2: u32, sign: bool, rt: u32, is64_dest: bool, acquire: bool) -> u64 {
         (1u64 << 24) // ISV
             | ((size_log2 as u64) << 22) // SAS
             | ((sign as u64) << 21) // SSE
@@ -1675,7 +1750,7 @@ impl Arm64Core {
 
     /// 整数系ロード/ストアの共通意味論（opc表）。
     /// 戻り値が None の場合は「この命令は対象外（PRFM等）」。
-    fn ldst_form(size: u32, opc: u32, simd: bool) -> Option<(bool, u32, LoadForm)> {
+    pub(crate) fn ldst_form(size: u32, opc: u32, simd: bool) -> Option<(bool, u32, LoadForm)> {
         // (load?, バイト数のlog2, 整形)
         if simd {
             let load = opc & 1 != 0;

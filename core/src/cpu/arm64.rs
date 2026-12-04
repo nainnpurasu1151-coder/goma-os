@@ -19,6 +19,7 @@
 //!   早送り分を実行命令数にも数える）。
 
 pub mod gic;
+pub mod jit;
 mod decode;
 mod fp;
 mod mmu;
@@ -33,7 +34,7 @@ use gic::{GicV3, SharedGic};
 use super::{CoreKind, CpuCore, SliceOutcome};
 
 pub use decode::{decode_bitmask, Decoded};
-pub use mmu::TlbEntry;
+pub use mmu::{Perm, TlbEntry};
 
 /// CNTFRQ_EL0 の公称値（100MHz）。仮想時間は命令数由来であり、
 /// この値はゲストの遅延計算の分母としてのみ使われる。
@@ -160,6 +161,128 @@ pub enum StepResult {
     Advanced(u64),
 }
 
+/// プロファイル計測データ（設計書 §4.5 トレース／§8 速度戦略の実測用）。
+/// すべて観測専用であり、実行結果には影響しない。
+pub struct ProfData {
+    /// 実行した命令の総数（フェッチフォルトで例外を取った分を含む）
+    pub total: u64,
+    /// 命令クラス別カウント（`prof_class` の添字）
+    pub class_counts: [u64; 8],
+    /// Decoded バリアント別カウント（`prof_variant` の添字）
+    pub variant_counts: [u64; 40],
+    /// 基本ブロック統計： 開始PC → [実行回数, 合計命令数]
+    pub blocks: HashMap<u64, [u64; 2]>,
+    /// 現在計測中のブロック（開始PCと長さ）。ブロック境界の判定用の一時状態。
+    pub cur_block_start: u64,
+    pub cur_block_len: u64,
+    pub in_block: bool,
+    /// JIT： 形成不可リーダへの訪問回数（観測専用。第2段の残ボトルネック
+    /// 特定のために追加。prof 有効時のみ JIT ディスパッチが記録する）
+    pub never_visits: HashMap<u64, u64>,
+}
+
+impl Default for ProfData {
+    fn default() -> Self {
+        ProfData {
+            total: 0,
+            class_counts: [0; 8],
+            variant_counts: [0; 40],
+            blocks: HashMap::new(),
+            cur_block_start: 0,
+            cur_block_len: 0,
+            in_block: false,
+            never_visits: HashMap::new(),
+        }
+    }
+}
+
+/// 命令クラス（プロファイル用）。添字は `class_counts` と対応する。
+pub mod prof_class {
+    pub const INT_ALU: usize = 0;
+    pub const LOAD_STORE: usize = 1;
+    pub const BRANCH: usize = 2;
+    pub const FP_SIMD: usize = 3;
+    pub const SYSTEM: usize = 4;
+    pub const EXC_GEN: usize = 5;
+    pub const HINT: usize = 6;
+    pub const UNDEFINED: usize = 7;
+    pub const NAMES: [&str; 8] = [
+        "IntAlu", "LoadStore", "Branch", "FpSimd", "System", "ExcGen", "Hint", "Undefined",
+    ];
+}
+
+/// バリアント添字 → 名前（`prof_variant` の添字と対応）。
+pub const VARIANT_NAMES: [&str; 35] = [
+    "Adr", "AddSubImm", "LogicalImm", "MoveWide", "Bitfield", "Extract", "AddSubShifted",
+    "AddSubExtended", "LogicalShifted", "Adc", "CondSel", "CondCmp", "DataProc1", "DataProc2",
+    "Crc", "DataProc3", "BranchImm", "BranchCond", "CompareBranch", "TestBranch", "BranchReg",
+    "ExcGen", "System", "Hint", "LdStImmUns", "LdStUnscaled", "LdStRegOff", "LdStLiteral",
+    "LdStPair", "Exclusive", "LoadAcquire", "Cas", "LdStStructure", "FpSimd", "Undefined",
+];
+
+/// Decoded バリアントのプロファイル添字と名前。
+pub fn prof_variant(d: &Decoded) -> (usize, &'static str) {
+    use Decoded::*;
+    match d {
+        Adr { .. } => (0, "Adr"),
+        AddSubImm { .. } => (1, "AddSubImm"),
+        LogicalImm { .. } => (2, "LogicalImm"),
+        MoveWide { .. } => (3, "MoveWide"),
+        Bitfield { .. } => (4, "Bitfield"),
+        Extract { .. } => (5, "Extract"),
+        AddSubShifted { .. } => (6, "AddSubShifted"),
+        AddSubExtended { .. } => (7, "AddSubExtended"),
+        LogicalShifted { .. } => (8, "LogicalShifted"),
+        Adc { .. } => (9, "Adc"),
+        CondSel { .. } => (10, "CondSel"),
+        CondCmp { .. } => (11, "CondCmp"),
+        DataProc1 { .. } => (12, "DataProc1"),
+        DataProc2 { .. } => (13, "DataProc2"),
+        Crc { .. } => (14, "Crc"),
+        DataProc3 { .. } => (15, "DataProc3"),
+        BranchImm { .. } => (16, "BranchImm"),
+        BranchCond { .. } => (17, "BranchCond"),
+        CompareBranch { .. } => (18, "CompareBranch"),
+        TestBranch { .. } => (19, "TestBranch"),
+        BranchReg { .. } => (20, "BranchReg"),
+        ExcGen { .. } => (21, "ExcGen"),
+        System { .. } => (22, "System"),
+        Hint { .. } => (23, "Hint"),
+        LdStImmUns { .. } => (24, "LdStImmUns"),
+        LdStUnscaled { .. } => (25, "LdStUnscaled"),
+        LdStRegOff { .. } => (26, "LdStRegOff"),
+        LdStLiteral { .. } => (27, "LdStLiteral"),
+        LdStPair { .. } => (28, "LdStPair"),
+        Exclusive { .. } => (29, "Exclusive"),
+        LoadAcquire { .. } => (30, "LoadAcquire"),
+        Cas { .. } => (31, "Cas"),
+        LdStStructure { .. } => (32, "LdStStructure"),
+        FpSimd { .. } => (33, "FpSimd"),
+        Undefined { .. } => (34, "Undefined"),
+    }
+}
+
+/// バリアント → 命令クラス。
+pub fn prof_class_of(d: &Decoded) -> usize {
+    use Decoded::*;
+    match d {
+        Adr { .. } | AddSubImm { .. } | LogicalImm { .. } | MoveWide { .. } | Bitfield { .. }
+        | Extract { .. } | AddSubShifted { .. } | AddSubExtended { .. } | LogicalShifted { .. }
+        | Adc { .. } | CondSel { .. } | CondCmp { .. } | DataProc1 { .. } | DataProc2 { .. }
+        | Crc { .. } | DataProc3 { .. } => prof_class::INT_ALU,
+        LdStImmUns { .. } | LdStUnscaled { .. } | LdStRegOff { .. } | LdStLiteral { .. }
+        | LdStPair { .. } | Exclusive { .. } | LoadAcquire { .. } | Cas { .. }
+        | LdStStructure { .. } => prof_class::LOAD_STORE,
+        BranchImm { .. } | BranchCond { .. } | CompareBranch { .. } | TestBranch { .. }
+        | BranchReg { .. } => prof_class::BRANCH,
+        FpSimd { .. } => prof_class::FP_SIMD,
+        System { .. } => prof_class::SYSTEM,
+        ExcGen { .. } => prof_class::EXC_GEN,
+        Hint { .. } => prof_class::HINT,
+        Undefined { .. } => prof_class::UNDEFINED,
+    }
+}
+
 pub struct Arm64Core {
     pub regs: [u64; 31],
     pub pc: u64,
@@ -194,7 +317,22 @@ pub struct Arm64Core {
     pub cur_pc: u64,
     // ---- 派生状態（スナップショット対象外、§5.5） ----
     pub(crate) tlb: Vec<TlbEntry>,
-    pub(crate) decode_cache: HashMap<u32, Decoded>,
+    /// TLBのフロントキャッシュ（直近の変換エントリ1件）。無効化は
+    /// `flush_tlb` で TLB 本体と同時に行う。
+    pub(crate) tlb_front: Option<TlbEntry>,
+    pub(crate) decode_cache: crate::cpu::FastMap<u32, Decoded>,
+    /// プロファイル計測（観測専用、§4.1。実行意味論に影響しない。
+    /// 有効化はホスト／ハーネスの責務で、スナップショットには含めない。
+    /// ハーネスが集計結果を読むため共有ハンドルで持つ）
+    pub prof: Option<Rc<RefCell<ProfData>>>,
+    /// JIT状態（派生状態、§5.5／§8段階3）。None は無効（インタプリタ実行）。
+    pub jit: Option<jit::JitState>,
+    /// 現在PCがブロック開始候補（リーダ）かどうか。step が制御移転のたびに更新する。
+    pub jit_leader: bool,
+    /// JITヘルパが記録したデータアボート詳細（ブロック実行中のみ有効な一時状態）
+    pub jit_fault: Option<jit::JitFault>,
+    /// JITヘルパが記録したバスエラー（同上）
+    pub jit_engine_error: Option<GomaError>,
     /// マシン層から注入された割り込み線の原状態（観測用）
     irq_lines: u64,
 }
@@ -227,7 +365,13 @@ impl Arm64Core {
             excl: None,
             cur_pc: 0,
             tlb: Vec::new(),
-            decode_cache: HashMap::new(),
+            tlb_front: None,
+            decode_cache: crate::cpu::FastMap::default(),
+            prof: None,
+            jit: None,
+            jit_leader: true,
+            jit_fault: None,
+            jit_engine_error: None,
             irq_lines: 0,
         }
     }
@@ -631,6 +775,10 @@ fn ccsidr_for(csselr: u64) -> u64 {
 }
 
 impl CpuCore for Arm64Core {
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn kind(&self) -> CoreKind {
         CoreKind::Arm64
     }
@@ -657,11 +805,39 @@ impl CpuCore for Arm64Core {
         }
         let mut executed: u64 = 0;
         while executed < max_instructions {
-            // 割り込みは命令境界でのみ取る。
+            // 割り込みは命令境界でのみ取る（JIT時はブロック境界が境界になる。
+            // 配送点は決定的であり、意味論は保たれる。jit.rs のモジュール
+            // ドキュメント参照）。
             if let Some(kind) = self.deliverable_exception() {
                 let elr = self.pc;
                 self.take_exception(kind, 0, None, elr);
+                self.jit_leader = true;
                 continue;
+            }
+            if self.jit.is_some() {
+                use jit::JitDispatch;
+                match self.jit_dispatch(bus, max_instructions - executed)? {
+                    JitDispatch::Ran(n) => {
+                        executed += n;
+                        self.cycles += n;
+                        self.refresh_timer_ppi();
+                        continue;
+                    }
+                    JitDispatch::FetchFaultTaken => {
+                        executed += 1;
+                        self.cycles += 1;
+                        self.refresh_timer_ppi();
+                        continue;
+                    }
+                    JitDispatch::EngineError(n) => {
+                        executed += n;
+                        self.cycles += n;
+                        return Err(self.jit_engine_error.take().unwrap_or_else(|| {
+                            GomaError::Fault("JIT: バスアクセス失敗".into())
+                        }));
+                    }
+                    JitDispatch::Declined => {}
+                }
             }
             match self.step(bus, max_instructions - executed)? {
                 StepResult::Executed => {
@@ -912,8 +1088,12 @@ impl CpuCore for Arm64Core {
         }
         self.gic.borrow_mut().load_state(&data[pos..pos + glen])?;
         // 派生状態は捨てて再構築する（§5.5）。
-        self.tlb.clear();
+        self.flush_tlb();
         self.decode_cache.clear();
+        self.jit_invalidate_all();
+        self.jit_fault = None;
+        self.jit_engine_error = None;
+        self.jit_leader = true;
         self.refresh_timer_ppi();
         Ok(())
     }
@@ -1072,20 +1252,27 @@ impl Arm64Core {
         match key {
             (3, 0, 1, 0, 0) => {
                 self.sys.sctlr_el1 = value;
-                self.tlb.clear();
+                self.flush_tlb();
+                // 変換レジームの変更： JITはエポックを進めて旧ブロックを
+                // 到達不能にする（ブロック自体の消去はしない）。
+                self.jit_bump_epoch();
             }
             (3, 0, 1, 0, 2) => self.sys.cpacr_el1 = value,
             (3, 0, 2, 0, 0) => {
                 self.sys.ttbr0_el1 = value;
-                self.tlb.clear();
+                self.flush_tlb();
+                // JITブロックはキーに TTBR 値を含むため、書き込みでは
+                // 無効化しない（旧TTBRのブロックはキーが合わず使われず、
+                // 戻ってきたときに再利用できる）。
             }
             (3, 0, 2, 0, 1) => {
                 self.sys.ttbr1_el1 = value;
-                self.tlb.clear();
+                self.flush_tlb();
             }
             (3, 0, 2, 0, 2) => {
                 self.sys.tcr_el1 = value;
-                self.tlb.clear();
+                self.flush_tlb();
+                self.jit_bump_epoch();
             }
             (3, 0, 4, 0, 0) => self.sys.spsr_el1 = value,
             (3, 0, 4, 0, 1) => self.sys.elr_el1 = value,
@@ -1101,7 +1288,8 @@ impl Arm64Core {
             (3, 0, 7, 4, 0) => self.sys.par_el1 = value,
             (3, 0, 10, 2, 0) => {
                 self.sys.mair_el1 = value;
-                self.tlb.clear();
+                self.flush_tlb();
+                self.jit_bump_epoch();
             }
             (3, 0, 10, 3, 0) => self.sys.amair_el1 = value,
             (3, 0, 12, 0, 0) => self.sys.vbar_el1 = value,

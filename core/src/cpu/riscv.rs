@@ -331,6 +331,10 @@ impl RiscVCore {
 }
 
 impl CpuCore for RiscVCore {
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
     fn kind(&self) -> CoreKind {
         CoreKind::RiscV64
     }

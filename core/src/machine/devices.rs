@@ -63,11 +63,27 @@ impl IrqLines {
 ///
 /// 状態： 割り込み有効化レジスタ、受信キュー、送信済み出力（ホストが回収する）。
 /// 受信キューも状態の一部としてスナップショット対象に含める。
+///
+/// レジスタモデル（PC/AT 16550A 準拠の範囲）：
+/// - LCR bit7 (DLAB) が 1 のとき、オフセット0/1は分周ラッチ（DLL/DLM）に
+///   なる。分周値は保持して読み戻すだけ（仮想時間では速度の意味を持たない）。
+/// - IIR は割り込み無し時に 0x01、受信データ割り込み時に 0x04 を返す。
+///   FCR bit0 が立っていれば FIFO 有効ビット（0xC0）を立てる。
+/// - MSR はモデム未接続のため CTS/DSR を立てた固定値 0x30 を返す
+///   （送信待ちで停まるゲストを避けるための、文書化された固定値）。
+/// - LSR/MSR への書き込みは読み取り専用レジスタのため仕様通り無視する。
+/// - スクラッチレジスタ（オフセット7）は値を保持して読み戻す。
 pub struct Uart16550 {
     interrupt_enable: u8,
     rx_queue: VecDeque<u8>,
     /// ホスト境界が回収する送信出力。
     pub tx_output: Vec<u8>,
+    line_control: u8,
+    divisor_low: u8,
+    divisor_high: u8,
+    modem_control: u8,
+    fifo_control: u8,
+    scratch: u8,
 }
 
 impl Uart16550 {
@@ -76,6 +92,12 @@ impl Uart16550 {
             interrupt_enable: 0,
             rx_queue: VecDeque::new(),
             tx_output: Vec::new(),
+            line_control: 0,
+            divisor_low: 0,
+            divisor_high: 0,
+            modem_control: 0,
+            fifo_control: 0,
+            scratch: 0,
         }
     }
 
@@ -83,6 +105,14 @@ impl Uart16550 {
     /// 制御層の入力ログ（control::InputLog）を経由してから呼ばれる（設計書 §4.3）。
     pub fn inject_rx(&mut self, byte: u8) {
         self.rx_queue.push_back(byte);
+    }
+
+    fn dlab(&self) -> bool {
+        self.line_control & 0x80 != 0
+    }
+
+    fn fifo_enabled(&self) -> bool {
+        self.fifo_control & 0x01 != 0
     }
 }
 
@@ -95,25 +125,85 @@ impl Default for Uart16550 {
 impl BusDevice for Uart16550 {
     fn read(&mut self, offset: u64, _size: u8) -> Result<u64> {
         match offset {
-            // RBR: 受信バッファ。空なら 0（完成形では割り込み併用が前提）。
-            0 => Ok(self.rx_queue.pop_front().unwrap_or(0) as u64),
-            // IER: 割り込み有効化レジスタ
-            1 => Ok(self.interrupt_enable as u64),
+            // RBR（DLAB時はDLL）: 受信バッファ。空なら 0。
+            0 => {
+                if self.dlab() {
+                    Ok(self.divisor_low as u64)
+                } else {
+                    Ok(self.rx_queue.pop_front().unwrap_or(0) as u64)
+                }
+            }
+            // IER（DLAB時はDLM）: 割り込み有効化レジスタ
+            1 => {
+                if self.dlab() {
+                    Ok(self.divisor_high as u64)
+                } else {
+                    Ok(self.interrupt_enable as u64)
+                }
+            }
+            // IIR: 割り込み識別。受信データ割り込みが最優先。
+            2 => {
+                let fifo_bits = if self.fifo_enabled() { 0xC0 } else { 0x00 };
+                if self.irq_pending() {
+                    Ok((fifo_bits | 0x04) as u64)
+                } else {
+                    Ok((fifo_bits | 0x01) as u64)
+                }
+            }
+            // LCR: ライン制御レジスタ
+            3 => Ok(self.line_control as u64),
+            // MCR: モデム制御レジスタ
+            4 => Ok(self.modem_control as u64),
             // LSR: 送信空き常時 1、受信データ有無を bit0 に反映。
             5 => Ok(0x60 | (!self.rx_queue.is_empty()) as u64),
+            // MSR: モデム未接続のため CTS/DSR を立てた固定値（上記注記参照）。
+            6 => Ok(0x30),
+            // SCR: スクラッチレジスタ
+            7 => Ok(self.scratch as u64),
             _ => Err(GomaError::Unimplemented("UART: 未実装レジスタ読み取り")),
         }
     }
 
     fn write(&mut self, offset: u64, _size: u8, value: u64) -> Result<()> {
         match offset {
-            // THR: 送信バッファ → ホスト回収用出力へ。
+            // THR（DLAB時はDLL）: 送信バッファ → ホスト回収用出力へ。
             0 => {
-                self.tx_output.push(value as u8);
+                if self.dlab() {
+                    self.divisor_low = value as u8;
+                } else {
+                    self.tx_output.push(value as u8);
+                }
                 Ok(())
             }
+            // IER（DLAB時はDLM）
             1 => {
-                self.interrupt_enable = value as u8;
+                if self.dlab() {
+                    self.divisor_high = value as u8;
+                } else {
+                    self.interrupt_enable = value as u8;
+                }
+                Ok(())
+            }
+            // FCR: FIFO制御（書き込み専用。値は保持する）
+            2 => {
+                self.fifo_control = value as u8;
+                Ok(())
+            }
+            // LCR: ライン制御レジスタ
+            3 => {
+                self.line_control = value as u8;
+                Ok(())
+            }
+            // MCR: モデム制御レジスタ
+            4 => {
+                self.modem_control = value as u8;
+                Ok(())
+            }
+            // LSR/MSR は読み取り専用のため書き込みは仕様通り無視する。
+            5 | 6 => Ok(()),
+            // SCR: スクラッチレジスタ
+            7 => {
+                self.scratch = value as u8;
                 Ok(())
             }
             _ => Err(GomaError::Unimplemented("UART: 未実装レジスタ書き込み")),
@@ -129,7 +219,20 @@ impl BusDevice for Uart16550 {
     }
 
     fn save_state(&self) -> Vec<u8> {
-        let mut out = vec![self.interrupt_enable];
+        // 形式: ['U', 1, IER, LCR, DLL, DLM, MCR, FCR, SCR, ...受信キュー]
+        // 旧形式（[IER, ...受信キュー]、マジック無し）も load_state で
+        // 受け付けるため、既存スナップショットとの互換性を保つ。
+        let mut out = vec![
+            b'U',
+            1,
+            self.interrupt_enable,
+            self.line_control,
+            self.divisor_low,
+            self.divisor_high,
+            self.modem_control,
+            self.fifo_control,
+            self.scratch,
+        ];
         out.extend(self.rx_queue.iter().copied());
         out
     }
@@ -138,9 +241,33 @@ impl BusDevice for Uart16550 {
         if data.is_empty() {
             return Err(GomaError::Fault("UARTスナップショットが空".to_string()));
         }
-        self.interrupt_enable = data[0];
-        self.rx_queue = data[1..].iter().copied().collect();
-        Ok(())
+        if data[0] == b'U' {
+            if data.len() < 9 {
+                return Err(GomaError::Fault(
+                    "UARTスナップショットが短すぎる".to_string(),
+                ));
+            }
+            if data[1] != 1 {
+                return Err(GomaError::SnapshotVersionMismatch {
+                    expected: 1,
+                    found: data[1] as u32,
+                });
+            }
+            self.interrupt_enable = data[2];
+            self.line_control = data[3];
+            self.divisor_low = data[4];
+            self.divisor_high = data[5];
+            self.modem_control = data[6];
+            self.fifo_control = data[7];
+            self.scratch = data[8];
+            self.rx_queue = data[9..].iter().copied().collect();
+            Ok(())
+        } else {
+            // 旧形式: [IER, ...受信キュー]。新規レジスタは初期値のまま。
+            self.interrupt_enable = data[0];
+            self.rx_queue = data[1..].iter().copied().collect();
+            Ok(())
+        }
     }
 }
 

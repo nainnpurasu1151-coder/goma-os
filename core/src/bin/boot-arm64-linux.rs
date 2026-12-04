@@ -24,6 +24,13 @@ const SLICE: u64 = 200_000;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let shell_test = args.iter().any(|a| a == "--shell-test");
+    let jit = args.iter().any(|a| a == "--jit");
+    // バイセクト用： 指定した実行命令数に達するまで JIT を有効化しない
+    let jit_after: u64 = match args.iter().position(|a| a == "--jit-after") {
+        Some(i) => args[i + 1].parse().unwrap_or(0),
+        None => 0,
+    };
+    let jit = jit || jit_after > 0;
     let fixtures = format!("{}/../fixtures", env!("CARGO_MANIFEST_DIR"));
     let arg_path = |flag: &str, default: &str| -> String {
         match args.iter().position(|a| a == flag) {
@@ -60,6 +67,14 @@ fn main() -> ExitCode {
     core.reset(kernel_addr).unwrap();
     core.set_reg(0, DTB_ADDR); // x0 = DTB
     core.set_current_sp(RAM_BASE + 256 * 1024 * 1024);
+    let mut jit_enabled = false;
+    if jit && jit_after == 0 {
+        use goma_core::cpu::arm64::jit::JitMode;
+        core.jit_enable(JitMode::Native);
+        jit_enabled = true;
+        eprintln!("[harness] JIT enabled (Native backend)");
+    }
+    let wall_start = std::time::Instant::now();
 
     let mut engine = Engine::new(machine, Box::new(core));
     let mut log_file = std::fs::File::create("boot.log").expect("boot.log");
@@ -77,6 +92,21 @@ fn main() -> ExitCode {
             }
         };
         total_instructions += SLICE;
+        if jit && !jit_enabled && engine.total_executed >= jit_after {
+            use goma_core::cpu::arm64::jit::JitMode;
+            use goma_core::cpu::arm64::Arm64Core;
+            engine
+                .core
+                .as_any()
+                .downcast_mut::<Arm64Core>()
+                .unwrap()
+                .jit_enable(JitMode::Native);
+            jit_enabled = true;
+            eprintln!(
+                "[harness] JIT enabled after {} instructions",
+                engine.total_executed
+            );
+        }
         // 新着 UART 出力を表示
         if engine.output.len() > printed {
             let new = &engine.output[printed..];
@@ -92,6 +122,13 @@ fn main() -> ExitCode {
             );
         }
         let log_text = String::from_utf8_lossy(&engine.output).into_owned();
+        if log_text.contains("Kernel panic") {
+            stop_reason = format!(
+                "KERNEL_PANIC at approx {} instructions",
+                engine.total_executed
+            );
+            break;
+        }
         if shell_test && !shell_injected && log_text.contains("GOMA_OS_INIT_REACHED") {
             for b in "echo SHELL_ALIVE_$((6*7))\n".bytes() {
                 engine.record_input(InputEventKind::UartRx(b));
@@ -121,12 +158,40 @@ fn main() -> ExitCode {
         }
     }
 
+    let wall_secs = wall_start.elapsed().as_secs_f64();
     let log_text = String::from_utf8_lossy(&engine.output).into_owned();
     eprintln!("[harness] stop: {stop_reason}");
     eprintln!(
         "[harness] approx_instructions={total_instructions} log_bytes={}",
         engine.output.len()
     );
+    eprintln!(
+        "[harness] executed={} wall={:.2}s speed={:.2}M insns/s",
+        engine.total_executed,
+        wall_secs,
+        engine.total_executed as f64 / wall_secs / 1e6
+    );
+    if jit {
+        use goma_core::cpu::arm64::Arm64Core;
+        let core = engine
+            .core
+            .as_any()
+            .downcast_mut::<Arm64Core>()
+            .unwrap();
+        if let Some(st) = core.jit_stats() {
+            eprintln!(
+                "[harness] JIT stats: formed={} form_failed={} runs={} jit_insns={} ({:.1}% of executed) declined={} invalidations={} mem_faults={}",
+                st.formed,
+                st.form_failed,
+                st.runs,
+                st.insns_executed,
+                st.insns_executed as f64 * 100.0 / engine.total_executed.max(1) as f64,
+                st.declined,
+                st.invalidations,
+                st.mem_faults
+            );
+        }
+    }
     if log_text.contains("GOMA_OS_INIT_REACHED") {
         eprintln!("[harness] INIT REACHED: /init ran (marker found in UART log)");
     }

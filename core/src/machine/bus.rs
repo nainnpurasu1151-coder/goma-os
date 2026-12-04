@@ -112,6 +112,11 @@ pub struct AddressSpace {
     ram: Rc<RefCell<Ram>>,
     devices: Vec<Box<dyn BusDevice>>,
     regions: Vec<Region>,
+    /// I/Oポート空間（x86のIN/OUT用。MMIOとは別のアドレス空間）。
+    /// ポートデバイスも `devices` に格納するため、スナップショット
+    /// （save/load_devices）の対象に自動的に含まれる。
+    /// (ポート基底, 長さ, devices へのインデックス)
+    port_regions: Vec<(u16, u16, usize)>,
 }
 
 impl AddressSpace {
@@ -125,6 +130,7 @@ impl AddressSpace {
             ram: Rc::new(RefCell::new(ram)),
             devices: Vec::new(),
             regions: vec![ram_region],
+            port_regions: Vec::new(),
         }
     }
 
@@ -137,6 +143,39 @@ impl AddressSpace {
             len,
             kind: RegionKind::Device(index),
         });
+    }
+
+    /// デバイスをI/Oポート空間に接続する（x86のIN/OUT命令用）。
+    /// ポート番号は16ビット空間（0x0000–0xFFFF）。未割り当てポートへの
+    /// アクセスはMMIOと同様に明示的に失敗させる（設計書 §3.1の規律）。
+    pub fn map_port_device(&mut self, base: u16, len: u16, device: Box<dyn BusDevice>) {
+        let index = self.devices.len();
+        self.devices.push(device);
+        self.port_regions.push((base, len, index));
+    }
+
+    fn locate_port(&self, port: u16, size: u8) -> Result<(usize, u16)> {
+        let end = port as u32 + size as u32;
+        for &(base, len, index) in &self.port_regions {
+            if port >= base && end <= base as u32 + len as u32 {
+                return Ok((index, base));
+            }
+        }
+        Err(GomaError::AddressOutOfRange {
+            addr: port as u64,
+        })
+    }
+
+    /// I/Oポートからの読み取り（x86 IN命令用）。
+    pub fn port_read(&mut self, port: u16, size: u8) -> Result<u64> {
+        let (index, base) = self.locate_port(port, size)?;
+        self.devices[index].read((port - base) as u64, size)
+    }
+
+    /// I/Oポートへの書き込み（x86 OUT命令用）。
+    pub fn port_write(&mut self, port: u16, size: u8, value: u64) -> Result<()> {
+        let (index, base) = self.locate_port(port, size)?;
+        self.devices[index].write((port - base) as u64, size, value)
     }
 
     fn locate(&self, addr: u64, size: u8) -> Result<(RegionKind, u64)> {

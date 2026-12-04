@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<title>ごまOS (P3) — ブラウザで動く自作ARM64エンジン + Linux</title>
+<title>ごまOS — ブラウザで動く自作ARM64エンジン + Linux（JIT 第3段）</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 16px; background: #111; color: #ddd; }
   h1 { font-size: 18px; margin: 0 0 8px; }
@@ -16,7 +16,7 @@
 </style>
 </head>
 <body>
-<h1>ごまOS (P3) — 自作ARM64エンジンで Linux を起動</h1>
+<h1>ごまOS — 自作ARM64エンジン（JIT有効）で Linux を起動</h1>
 <div id="status">読み込み中…</div>
 <div class="row">
   <canvas id="screen" width="1024" height="768"></canvas>
@@ -69,8 +69,16 @@ function setStatus(extra) {
   const inst = Number(ex.goma_instructions());
   const secs = (performance.now() - bootWallStart) / 1000;
   const mips = secs > 0 ? (inst / secs / 1e6).toFixed(2) : "0.00";
+  let jit = "";
+  try {
+    const s = jitGlue.stats();
+    if (s.runs > 0) {
+      const cov = inst > 0 ? (100 * s.insnsExecuted / inst).toFixed(1) : "0.0";
+      jit = `\nJIT: ${s.insnsExecuted.toLocaleString()} 命令を実行 (カバレッジ ${cov}%) / 形成 ${s.formed.toLocaleString()} ブロック`;
+    }
+  } catch { /* JIT統計が取れない間は行を出さない */ }
   statusEl.textContent =
-    `実行命令数: ${inst.toLocaleString()} / 経過 ${secs.toFixed(1)}s / 平均 ${mips} M命令/秒` +
+    `実行命令数: ${inst.toLocaleString()} / 経過 ${secs.toFixed(1)}s / 平均 ${mips} M命令/秒` + jit +
     (extra ? `\n${extra}` : "");
 }
 
@@ -96,6 +104,177 @@ function present() {
   ctx.putImageData(new ImageData(data, w, h), 0, 0);
 }
 
+// ---- JIT ホストグルー（§8 段階3）： コアが生成した基本ブロックを
+// ホスト側でコンパイルして実行する。web/jit-glue.js（第3段：
+// ブロック連結＋内容デデュープ）と同一内容を、デプロイ都合
+// （サイトは index.html と wasm だけで構成される）でここにインラインする。
+function createJitGlue(getEx, getMem) {
+  const blocks = new Map(); // id -> WebAssembly.Instance
+  const byContent = new Map(); // 内容ハッシュ -> { bytes, instance }（第3段： 再利用）
+  // 観測（第3段）： ホスト側コンパイルの回数と累計時間、内容再利用の回数
+  let compileCount = 0;
+  let compileMs = 0;
+  let reuseCount = 0;
+
+  // バイト列の内容ハッシュ（FNV-1a 64、索引専用。ヒット時は全バイト比較する）
+  function contentHash(bytes) {
+    let h = 0xcbf29ce484222325n;
+    for (let i = 0; i < bytes.length; i++) {
+      h ^= BigInt(bytes[i]);
+      h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+    }
+    return h;
+  }
+
+  function bytesEqual(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  function io() {
+    const ex = getEx();
+    const mem = getMem();
+    return new BigUint64Array(mem.buffer, ex.goma_jit_io_ptr(), 40);
+  }
+
+  const imports = {
+    env: {
+      // 生成コードの呼び出し口。IO バッファ経由で引数・戻り値を渡す。
+      // レイアウト： [0..31]=x0..x30, [31]=sp, [32]=nzcv, [33]=budget,
+      //             [34]=next_pc, [35]=executed, [36]=exit
+      goma_jit_invoke(id) {
+        const buf = io();
+        let inst = blocks.get(id);
+        if (!inst) {
+          buf[36] = 0xffffn; // ホストトラップ（コアがエラーとして扱う）
+          return;
+        }
+        // 第2段： ブロックが正常終了（exit=0）したら、後続ブロックを
+        // goma_jit_chain_next で引いて直接続行する（連結、上限64個）。
+        // 予算は残量を後続へ渡し、buf[35] には連結合計の実行数を書く。
+        // exit / next_pc は最後に実行したブロックのものになる。
+        let budget = buf[33]; // 残り予算
+        let totalExec = 0n;
+        for (let n = 0; n < 64; n++) {
+          const args = [];
+          for (let i = 0; i < 33; i++) args.push(buf[i]);
+          args.push(budget); // 34番目の引数 = 残り予算
+          let res;
+          try {
+            res = inst.exports.run(...args);
+          } catch {
+            buf[36] = 0xffffn;
+            return;
+          }
+          for (let i = 0; i <= 32; i++) buf[i] = res[i]; // x0..x30, sp, nzcv
+          buf[34] = res[33]; // next_pc
+          totalExec += res[34];
+          buf[35] = totalExec; // executed（連結合計）
+          buf[36] = BigInt(res[35]); // exit (i32)
+          budget -= res[34];
+          if (res[35] !== 0 || res[34] === 0n) return;
+          // 後続ブロックは io の next_pc（buf[34]）で引く。invoke 中は
+          // コア側の pc がまだ先行ブロックの開始位置のままであるため。
+          const next = getEx().goma_jit_chain_next(buf[34], budget);
+          if (next < 0) return;
+          const ninst = blocks.get(next);
+          if (!ninst) return; // 未登録なら連結を打ち切る
+          inst = ninst;
+        }
+      },
+    },
+  };
+
+  // コンパイル待ちブロックをすべて処理する。スライス間に呼ぶ。
+  function service() {
+    const ex = getEx();
+    const mem = getMem();
+    for (;;) {
+      const id = ex.goma_jit_pending_id();
+      if (id < 0) break;
+      const ptr = ex.goma_jit_pending_ptr();
+      const len = ex.goma_jit_pending_len();
+      const bytes = new Uint8Array(mem.buffer, ptr, len).slice();
+      // 内容再利用（第3段）： 同一バイト列が既にコンパイル済みなら、
+      // Module コンパイルと Instance 生成を省略して既存インスタンスを
+      // この id に割り当てる。ハッシュは索引専用で、ヒット時は全バイト
+      // 比較で検証する（衝突で別ブロックを実行することはない）。
+      const h = contentHash(bytes);
+      const hit = byContent.get(h);
+      if (hit && bytesEqual(hit.bytes, bytes)) {
+        blocks.set(id, hit.instance);
+        reuseCount += 1;
+        ex.goma_jit_register(id, 1);
+        continue;
+      }
+      try {
+        const t0 = performance.now();
+        const mod = new WebAssembly.Module(bytes);
+        const inst = new WebAssembly.Instance(mod, {
+          e: {
+            r: (va, size, unpriv, iss) => {
+              const st = ex.goma_jit_mread(va, size, unpriv, iss);
+              return [ex.goma_jit_mread_value(), st];
+            },
+            w: (va, size, value, unpriv, iss) =>
+              ex.goma_jit_mwrite(va, size, value, unpriv, iss),
+            s: (sp) => ex.goma_jit_spcheck(sp),
+            y: (packed, curSp, curNzcv) => {
+              const st = ex.goma_jit_sysread(packed, curSp, curNzcv);
+              return [ex.goma_jit_sysread_value(), st];
+            },
+            z: (packed) => ex.goma_jit_syswrite(packed),
+          },
+        });
+        compileMs += performance.now() - t0;
+        compileCount += 1;
+        blocks.set(id, inst);
+        if (byContent.size >= 65536) byContent.clear();
+        byContent.set(h, { bytes, instance: inst });
+        ex.goma_jit_register(id, 1);
+      } catch {
+        // コンパイルできなかったブロックは対象外（インタプリタで実行される）
+        ex.goma_jit_register(id, 0);
+      }
+    }
+  }
+
+  function enable() {
+    getEx().goma_jit_enable();
+  }
+
+  function stats() {
+    const ex = getEx();
+    const mem = getMem();
+    const ptr = ex.goma_alloc(13 * 8);
+    ex.goma_jit_stats(ptr);
+    const v = new BigUint64Array(mem.buffer.slice(ptr, ptr + 13 * 8));
+    ex.goma_free(ptr, 13 * 8);
+    return {
+      formed: Number(v[0]),
+      formFailed: Number(v[1]),
+      runs: Number(v[2]),
+      insnsExecuted: Number(v[3]),
+      declined: Number(v[4]),
+      invalidations: Number(v[5]),
+      memFaults: Number(v[6]),
+      epochBumps: Number(v[7]),
+      formedReform: Number(v[8]),
+      formedDistinctContents: Number(v[9]),
+      formReuseHits: Number(v[10]),
+      tlbiPreciseEvents: Number(v[11]),
+      tlbiPreciseDropped: Number(v[12]),
+      hostCompileCount: compileCount,
+      hostCompileMs: compileMs,
+      hostReuseCount: reuseCount,
+    };
+  }
+
+  return { imports, service, enable, stats };
+}
+const jitGlue = createJitGlue(() => ex, () => mem);
+
 function runChunk() {
   if (stopped) return;
   const deadline = performance.now() + 40; // 1チャンク最大40msで応答性を保つ
@@ -105,6 +284,7 @@ function runChunk() {
     if (rc < 0)  { stopped = true; setStatus(`エンジンがエラーで止まりました (rc=${rc})。UARTログを確認してください`); }
     if (stopped) break;
   }
+  jitGlue.service();
   present();
   refreshUart();
   setStatus();
@@ -121,7 +301,7 @@ async function loadIntoWasm(url) {
 async function main() {
   const wasmBytes = await (await fetch(
     "./goma_core.wasm")).arrayBuffer();
-  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const { instance } = await WebAssembly.instantiate(wasmBytes, jitGlue.imports);
   ex = instance.exports;
   mem = ex.memory;
 
@@ -135,6 +315,7 @@ async function main() {
     statusEl.textContent = `起動準備に失敗しました (rc=${rc})`;
     return;
   }
+  jitGlue.enable();
   booted = true;
   statusEl.textContent = "起動中…（数分かかります）";
   runChunk();

@@ -16,6 +16,13 @@ pub enum MemErr {
     Engine(GomaError),
 }
 
+/// 例外を取らないメモリアクセス（JITヘルパ用）の失敗。
+/// 変換フォルトは内容をそのまま返し、例外を取るかどうかは呼び出し側が決める。
+pub enum JitMemErr {
+    Fault(TransFault),
+    Engine(GomaError),
+}
+
 impl From<GomaError> for MemErr {
     fn from(e: GomaError) -> Self {
         MemErr::Engine(e)
@@ -102,6 +109,39 @@ impl Arm64Core {
         }
     }
 
+    /// TLB とそのフロントキャッシュを全消去する。TTBR/TCR/SCTLR/MAIR の
+    /// 書き込み・TLBI・状態復元の共通契機（従来の `tlb.clear()` の置き換え）。
+    pub(crate) fn flush_tlb(&mut self) {
+        self.tlb.clear();
+        self.tlb_front = None;
+    }
+
+    /// 指定VAを管轄するTTBRの現在値を返す（walk と同じ選択規則）。
+    /// JIT のブロックキーの構成要素であり、変換そのものは行わない。
+    /// MMU無効時は 0（恒等写像レジームの番兵）。
+    pub(crate) fn ttbr_for(&self, va: u64) -> u64 {
+        if !self.mmu_on() {
+            return 0;
+        }
+        let tcr = parse_tcr(self.sys.tcr_el1);
+        let any_tbi = tcr.tbi0 || tcr.tbi1;
+        let top_bits: u32 = if any_tbi { 56 } else { 64 };
+        let check_va = if any_tbi { va & 0x00FF_FFFF_FFFF_FFFF } else { va };
+        let va_bits1 = 64 - tcr.t1sz;
+        let use_ttbr1 = if va_bits1 >= top_bits as u64 {
+            false
+        } else {
+            let n = top_bits as u64 - va_bits1;
+            let ones = (1u64 << n) - 1;
+            (check_va >> va_bits1) & ((1u64 << n) - 1) == ones
+        };
+        if use_ttbr1 {
+            self.sys.ttbr1_el1
+        } else {
+            self.sys.ttbr0_el1
+        }
+    }
+
     /// 仮想アドレス変換。成功時は物理アドレス、失敗時はフォルト内容を返す。
     pub fn translate(
         &mut self,
@@ -114,11 +154,26 @@ impl Arm64Core {
             return Ok(va);
         }
         let el = self.current_el;
+        // フロントキャッシュ（直近エントリ1件）。連続アクセスの大半は
+        // 同一ページに集中するため、Vec 走査の前にここで受ける。
+        // 判定条件は tlb_lookup と同一（範囲＋ASID/global）であり、
+        // 無効化契機も TLB 本体と同一（flush_tlb）。
+        if let Some(e) = self.tlb_front.clone() {
+            let tcr = parse_tcr(self.sys.tcr_el1);
+            let asid = self.current_asid(&tcr);
+            if va >= e.va_base && va < e.va_base + e.pages * 4096 && (e.global || e.asid == asid) {
+                self.check_perm(&e, perm, unpriv)?;
+                let offset = va - e.va_base;
+                return Ok(e.pa_base + offset);
+            }
+        }
         // TLB検索
         if let Some(e) = self.tlb_lookup(va, el) {
             self.check_perm(&e, perm, unpriv)?;
             let offset = va - e.va_base;
-            return Ok(e.pa_base + offset);
+            let pa = e.pa_base + offset;
+            self.tlb_front = Some(e);
+            return Ok(pa);
         }
         let (pa, entry) = self.walk(bus, va, perm, unpriv)?;
         if let Some(e) = entry {
@@ -126,8 +181,9 @@ impl Arm64Core {
             // 実機でもTLBエントリは任意に追い出されうる）。無制限に溜めると
             // 線形走査が起動全体を支配的に遅くするため。
             if self.tlb.len() >= 512 {
-                self.tlb.clear();
+                self.flush_tlb();
             }
+            self.tlb_front = Some(e.clone());
             self.tlb.push(e);
         }
         Ok(pa)
@@ -421,6 +477,52 @@ impl Arm64Core {
         self.write_mem_iss(bus, va, size, value, unpriv, None)
     }
 
+    /// JITヘルパ用： 例外を取らずに読む。意味論は `read_mem` と同一
+    /// （ページ跨ぎのバイト分解を含む）で、フォルト時は例外を取らずに
+    /// 内容を返す。JITブロックの外では使わない（§8段階3）。
+    pub fn try_read_mem(
+        &mut self,
+        bus: &mut AddressSpace,
+        va: u64,
+        size: u8,
+        unpriv: bool,
+    ) -> Result<u64, JitMemErr> {
+        if (va & 0xFFF) + size as u64 > 0x1000 && size > 1 {
+            let mut v: u64 = 0;
+            for i in 0..size as u64 {
+                let b = self.try_read_mem(bus, va + i, 1, unpriv)?;
+                v |= b << (8 * i);
+            }
+            return Ok(v);
+        }
+        let pa = self
+            .translate(bus, va, Perm::Read, unpriv)
+            .map_err(JitMemErr::Fault)?;
+        bus.read(pa, size).map_err(JitMemErr::Engine)
+    }
+
+    /// JITヘルパ用： 例外を取らずに書く。意味論は `write_mem` と同一。
+    pub fn try_write_mem(
+        &mut self,
+        bus: &mut AddressSpace,
+        va: u64,
+        size: u8,
+        value: u64,
+        unpriv: bool,
+    ) -> Result<(), JitMemErr> {
+        self.jit_note_store(va);
+        if (va & 0xFFF) + size as u64 > 0x1000 && size > 1 {
+            for i in 0..size as u64 {
+                self.try_write_mem(bus, va + i, 1, (value >> (8 * i)) & 0xFF, unpriv)?;
+            }
+            return Ok(());
+        }
+        let pa = self
+            .translate(bus, va, Perm::Write, unpriv)
+            .map_err(JitMemErr::Fault)?;
+        bus.write(pa, size, value).map_err(JitMemErr::Engine)
+    }
+
     /// ISV情報付きの書き込み。
     pub fn write_mem_iss(
         &mut self,
@@ -431,6 +533,8 @@ impl Arm64Core {
         unpriv: bool,
         iss: Option<u64>,
     ) -> Result<(), MemErr> {
+        // JITコードページへの書き込みはブロックを無効化する（§8段階3）。
+        self.jit_note_store(va);
         if (va & 0xFFF) + size as u64 > 0x1000 && size > 1 {
             for i in 0..size as u64 {
                 self.write_mem(bus, va + i, 1, (value >> (8 * i)) & 0xFF, unpriv)?;

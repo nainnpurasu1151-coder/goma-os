@@ -19,6 +19,8 @@ pub struct Engine {
     /// ホスト側が回収したコンソール出力（UART送信の蓄積）。
     /// これはホスト側の記録であり、スナップショットの対象ではない。
     pub output: Vec<u8>,
+    /// 実行した命令数の累計（観測用。run_slice の実績値の合計）
+    pub total_executed: u64,
 }
 
 impl Engine {
@@ -27,6 +29,7 @@ impl Engine {
             machine,
             core,
             output: Vec::new(),
+            total_executed: 0,
         }
     }
 
@@ -66,6 +69,7 @@ impl Engine {
 
         let (outcome, executed) =
             self.core.run_slice(&mut self.machine.bus, max_instructions)?;
+        self.total_executed += executed;
 
         // 仮想時間は実行命令数からのみ進む（実時間を漏らさない、§4.3）。
         self.machine.clock.advance(executed);

@@ -125,6 +125,20 @@ impl Machine {
         self.pl011 = Some(pl011);
     }
 
+    /// 16550 UARTをI/Oポート空間に接続する（x86 PCのCOM1等）。
+    /// MMIO接続（from_definition）と排他に使う。出力回収・受信注入の
+    /// 仲介ハンドルはMMIO版と同じ `uart` 欄に置くため、Engine側の
+    /// 扱いは変わらない。
+    pub fn attach_port_uart(&mut self, port: u16, irq_line: u32) {
+        let uart = SharedDevice::new(Uart16550::new());
+        let index = self.bus.device_count();
+        // 16550のレジスタは8ポート（0x3F8–0x3FF相当）。
+        self.bus
+            .map_port_device(port, 8, Box::new(uart.clone()));
+        self.device_irqs.push((index, irq_line));
+        self.uart = Some(uart);
+    }
+
     /// マシン定義から、UARTとタイマを持つマシンを構築する。
     pub fn from_definition(def: &MachineDefinition) -> Self {
         let mut machine = Machine::new(def.ram_base, def.ram_size, def.irq_line_count);

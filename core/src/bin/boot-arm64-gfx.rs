@@ -172,6 +172,9 @@ fn main() -> ExitCode {
 
     let (mut machine, mut core) = build_virt_machine_p3();
     prepare_linux_boot(&mut machine, &mut core, &image, &initrd, true).unwrap();
+    if std::env::var_os("GOMA_GFX_JIT").is_some() {
+        core.jit_enable(goma_core::cpu::arm64::jit::JitMode::Native);
+    }
     let mut engine = Engine::new(machine, Box::new(core));
     let mut log_file = std::fs::File::create("gfx-boot.log").expect("gfx-boot.log");
     let mut printed = 0usize;

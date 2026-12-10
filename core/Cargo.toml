@@ -16,4 +16,7 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# 骨格の段階では外部依存を持たない。
+# スナップショット永続化（src/persist.rs）の圧縮にだけ使う。純Rust実装
+# （miniz_oxide）であり、wasm32 でもそのまま動く。エンジン本体の他の部分は
+# 引き続き外部依存を持たない。
+flate2 = "1"

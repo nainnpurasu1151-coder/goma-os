@@ -1001,3 +1001,822 @@ fn jit_stage3_host_register_marks_ready_despite_module_cache() {
     );
     assert!(registered.contains(&id));
 }
+
+// ---------- 第4段： TLBI ASIDE1 の精密無効化 ----------
+
+/// 第4段テスト用の MMU 有効化プレフィクス（P_MMU_MAIN と同じ手順。
+/// TTBR0 は write_mmu_config で RAM_BASE+0x800 から読む）。
+const MMU_ENABLE_PREFIX: &[u32] = &[
+    0xD2A80009, // movz x9, #0x4000, lsl #16
+    0xF9440120, // ldr x0, [x9, #0x800]  ; ttbr0
+    0xD5182000, // msr ttbr0_el1, x0
+    0xF9440520, // ldr x0, [x9, #0x808]  ; tcr
+    0xD5182040, // msr tcr_el1, x0
+    0xF9440920, // ldr x0, [x9, #0x810]  ; mair
+    0xD518A200, // msr mair_el1, x0
+    0xD5381000, // mrs x0, sctlr_el1
+    0xB2400000, // orr x0, x0, #1
+    0xD5181000, // msr sctlr_el1, x0
+    0xD5033FDF, // dsb sy
+];
+
+/// SYS 命令ワード（手計算。デコード位置は decode.rs の exec_system と同じ）：
+/// - ASIDE1IS： SYS #0, c8, c3, 2, x22（op1=0, CRn=8, CRm=3, op2=2）
+/// - ASIDE1：   SYS #0, c8, c7, 2, x22（op1=0, CRn=8, CRm=7, op2=2）
+/// 既知の VAALE1IS（0xD508_83F6、CRm=3/op2=7）から op2 と CRm だけを
+/// 変えたもので、ヒストグラムの該当欄でエンコーディングも検証する。
+const SYS_ASIDE1IS: u32 = 0xD508_8356;
+const SYS_ASIDE1: u32 = 0xD508_8756;
+
+/// MMU有効（ASID付きTTBR0）で stage3 骨格を実行する。インタプリタでも
+/// acc=40 になることを先に確認し、JIT統計を返す。
+/// コードページの descriptor： desc_block は nG=0（global）なので、
+/// 非 global にするには bit 11（nG）を立てる。Linux ではユーザ写像が
+/// 非 global、カーネル写像が global である。
+fn run_stage4_mmu(
+    asid: u64,
+    operand_setup: [u32; 2],
+    sys_word: u32,
+    non_global: bool,
+) -> goma_core::cpu::arm64::jit::JitStats {
+    let setup = |jit: bool| -> (Machine, Arm64Core) {
+        let mut prog: Vec<u32> = MMU_ENABLE_PREFIX.to_vec();
+        prog.extend_from_slice(&stage3_skeleton(operand_setup, sys_word));
+        let (mut m, mut c) = core_with(&prog);
+        put(&mut m, L0, desc_table(L1));
+        let code_desc = if non_global {
+            desc_block(RAM_BASE) | (1 << 11)
+        } else {
+            desc_block(RAM_BASE)
+        };
+        put(&mut m, L1 + 8, code_desc);
+        write_mmu_config(&mut m, L0 | (asid << 48));
+        if jit {
+            c.jit_enable(JitMode::Native);
+        }
+        (m, c)
+    };
+    let (mut m1, mut c1) = setup(false);
+    assert_eq!(run_to_halt(&mut m1, &mut c1), SliceOutcome::Halted);
+    assert_eq!(read64(&mut m1, RESULT), 40, "interpreter: acc");
+    let (mut m, mut c) = setup(true);
+    assert_eq!(run_to_halt(&mut m, &mut c), SliceOutcome::Halted);
+    assert_eq!(read64(&mut m, RESULT), 40, "jit: acc");
+    c.jit_stats().unwrap()
+}
+
+/// 第5段： TLBI ASIDE1IS のオペランド ASID が形成時 ASID と一致すれば、
+/// そのブロックに「要再検証」の印が付き、次回ディスパッチ時に現在の
+/// コードバイトと照合される。コードが変わっていなければ印を外して
+/// そのまま実行する（落下・再形成なし。第4段までの挙動＝落下＋内容
+/// キャッシュ再利用は、第5段でこの形に置き換えた）。
+#[test]
+fn jit_stage5_tlbi_aside1is_matching_marks_and_revalidates() {
+    // 形成時 ASID=7、オペランド x22 = 7 << 48
+    let st = run_stage4_mmu(7, [movz(22, 0, 0), movk(22, 7, 3)], SYS_ASIDE1IS, true);
+    assert_eq!(st.tlbi_hist[3 * 8 + 2], 1, "ASIDE1IS のエンコーディングが違う: {st:?}");
+    assert_eq!(st.tlbi_precise_events, 1);
+    assert_eq!(st.reval_marked, 1, "一致ASIDのブロックに印が付いていない: {st:?}");
+    assert_eq!(st.reval_checked, 1, "印付きブロックの照合が走っていない: {st:?}");
+    assert_eq!(st.reval_mismatch, 0, "同一コードなのに不一致と判定された: {st:?}");
+    assert_eq!(st.tlbi_precise_dropped, 0, "ASIDE1 でブロックが落ちた（第5段では落とさない）: {st:?}");
+    // MMU有効化の TCR/MAIR/SCTLR 書き込みで3回進むのが前提。
+    // ASIDE1 自体は精密無効化のためエポックを進めない。
+    assert_eq!(st.epoch_bumps, 3, "ASIDE1精密化でエポックが進んだ: {st:?}");
+    assert_eq!(st.formed_reform, 0, "再形成が起きた（照合で維持されるはず）: {st:?}");
+    assert_eq!(st.form_reuse_hits, 0, "内容再利用が起きた: {st:?}");
+}
+
+/// 第4段： TLBI ASIDE1IS のオペランド ASID が形成時 ASID と違えば、
+/// ブロックは落ちず、エポックも進まない（再形成ゼロ）。
+#[test]
+fn jit_stage4_tlbi_aside1is_other_keeps() {
+    // 形成時 ASID=7、オペランド x22 = 8 << 48
+    let st = run_stage4_mmu(7, [movz(22, 0, 0), movk(22, 8, 3)], SYS_ASIDE1IS, true);
+    assert_eq!(st.tlbi_hist[3 * 8 + 2], 1, "ASIDE1IS のエンコーディングが違う: {st:?}");
+    assert_eq!(st.tlbi_precise_events, 1);
+    assert_eq!(st.tlbi_precise_dropped, 0, "別ASIDでブロックが落ちた: {st:?}");
+    assert_eq!(st.reval_marked, 0, "別ASIDで印が付いた: {st:?}");
+    assert_eq!(st.reval_checked, 0, "照合が走った: {st:?}");
+    assert_eq!(st.epoch_bumps, 3, "MMU有効化の3回以外にエポックが進んだ: {st:?}");
+    assert_eq!(st.formed_reform, 0, "再形成が起きた: {st:?}");
+    assert_eq!(st.form_reuse_hits, 0, "再形成（再利用）が起きた: {st:?}");
+}
+
+/// 第5段： 非IS形の TLBI ASIDE1（CRm=7, op2=2）でも、一致ASIDの
+/// ブロックに印が付き、照合で維持される（落下・再形成なし）。
+#[test]
+fn jit_stage5_tlbi_aside1_non_is_matching_marks_and_revalidates() {
+    let st = run_stage4_mmu(7, [movz(22, 0, 0), movk(22, 7, 3)], SYS_ASIDE1, true);
+    assert_eq!(st.tlbi_hist[7 * 8 + 2], 1, "ASIDE1 のエンコーディングが違う: {st:?}");
+    assert_eq!(st.tlbi_precise_events, 1);
+    assert_eq!(st.reval_marked, 1, "一致ASIDのブロックに印が付いていない: {st:?}");
+    assert_eq!(st.reval_checked, 1, "印付きブロックの照合が走っていない: {st:?}");
+    assert_eq!(st.reval_mismatch, 0, "同一コードなのに不一致と判定された: {st:?}");
+    assert_eq!(st.tlbi_precise_dropped, 0, "ASIDE1 でブロックが落ちた: {st:?}");
+    assert_eq!(st.epoch_bumps, 3, "MMU有効化の3回以外にエポックが進んだ: {st:?}");
+    assert_eq!(st.formed_reform, 0);
+    assert_eq!(st.form_reuse_hits, 0);
+}
+
+/// 第4段改訂： コードページの変換が global（nG=0）の場合、その
+/// ブロックは台帳に載らず、ASIDE1 では印も付かない。ARM ARM： ASIDE1 は
+/// その ASID の非 global エントリだけを無効化し、global エントリは
+/// ASID を問わず残る。Linux のカーネル写像は global であるため、
+/// カーネルコードのブロックが ASID ごとに分割されることはない。
+#[test]
+fn jit_stage4_tlbi_aside1_global_page_keeps() {
+    // 形成時 ASID=7、オペランド x22 = 7 << 48。コードページは global。
+    let st = run_stage4_mmu(7, [movz(22, 0, 0), movk(22, 7, 3)], SYS_ASIDE1IS, false);
+    assert_eq!(st.tlbi_hist[3 * 8 + 2], 1, "ASIDE1IS のエンコーディングが違う: {st:?}");
+    assert_eq!(st.tlbi_precise_events, 1);
+    assert_eq!(st.tlbi_precise_dropped, 0, "globalページのブロックが落ちた: {st:?}");
+    assert_eq!(st.reval_marked, 0, "globalページのブロックに印が付いた: {st:?}");
+    assert_eq!(st.reval_checked, 0, "照合が走った: {st:?}");
+    assert_eq!(st.epoch_bumps, 3, "MMU有効化の3回以外にエポックが進んだ: {st:?}");
+    assert_eq!(st.formed_reform, 0, "再形成が起きた: {st:?}");
+    assert_eq!(st.form_reuse_hits, 0, "再形成（再利用）が起きた: {st:?}");
+}
+
+/// 第4段： MMU無効時に形成したブロックは ASID を持たず、ASIDE1 の
+/// 対象外になる（印を付けない・落とさない・エポックも進めない）。
+/// 恒等写像レジームには TLB エントリが無いため、これが正しい。
+#[test]
+fn jit_stage4_tlbi_aside1_mmu_off_keeps() {
+    // MMU無効の stage3 骨格そのまま。オペランド x22 = 7 << 48。
+    let prog = stage3_skeleton([movz(22, 0, 0), movk(22, 7, 3)], SYS_ASIDE1IS);
+    let st = run_stage3(&prog);
+    assert_eq!(st.tlbi_hist[3 * 8 + 2], 1, "ASIDE1IS のエンコーディングが違う: {st:?}");
+    assert_eq!(st.tlbi_precise_events, 1);
+    assert_eq!(st.tlbi_precise_dropped, 0, "MMU無効のブロックが落ちた: {st:?}");
+    assert_eq!(st.reval_marked, 0, "MMU無効のブロックに印が付いた: {st:?}");
+    assert_eq!(st.reval_checked, 0, "照合が走った: {st:?}");
+    assert_eq!(st.epoch_bumps, 0);
+    assert_eq!(st.formed_reform, 0, "再形成が起きた: {st:?}");
+}
+
+// ---------- 第5段： ASIDE1 の「要再検証」照合 ----------
+
+/// 第5段テスト用の MMU 有効・非 global コードページでの実行。
+/// prog は MMU_ENABLE_PREFIX を含む完全なプログラム。
+/// 途中で止めて RAM を直接書き換え、ASIDE1 をテスト側から発行する
+/// ための、run_stage4_mmu の手動版（途中で制御を返す）。
+fn run_stage5_mmu_manual(prog: &[u32]) -> (Machine, Arm64Core) {
+    let (mut m, mut c) = core_with(prog);
+    put(&mut m, L0, desc_table(L1));
+    put(&mut m, L1 + 8, desc_block(RAM_BASE) | (1 << 11));
+    write_mmu_config(&mut m, L0 | (7 << 48));
+    c.jit_enable(JitMode::Native);
+    (m, c)
+}
+
+/// 第5段： 印付きブロックのコードバイトが ASIDE1 後に変わっていたら、
+/// 次回ディスパッチ時の照合で不一致となり、ブロックは落とされて
+/// インタプリタが新コードを実行する（再形成は新バイト列から）。
+/// 陳腐化した古いブロックが実行されないことの直接の証拠。
+/// 書き換えはテスト側から RAM へ直接行う（ゲストのストア経路だと
+/// jit_note_store が先にブロックを落としてしまい、照合を検証できない）。
+#[test]
+fn jit_stage5_tlbi_aside1_mismatch_drops_and_reforms() {
+    // 本体： 100回ループで acc += 1。MMU_ENABLE_PREFIX(11語) の後。
+    // LOOP は idx 13（add_imm がループ先頭のリーダ）。
+    let mut prog: Vec<u32> = MMU_ENABLE_PREFIX.to_vec();
+    prog.extend_from_slice(&[
+        movz(19, 0, 0),          // 11: i = 0
+        movz(0, 0, 0),           // 12: acc = 0
+        add_imm(0, 0, 1),        // 13: LOOP: acc += 1
+        add_imm(19, 19, 1),      // 14: i += 1
+        subs_imm(19, 100),       // 15: cmp i, #100
+        b_cond(0xB, 16, 13),     // 16: b.lt LOOP
+        movz(3, 0x4000, 1),      // 17: x3 = RAM_BASE
+        str64(0, 3, 0x1000),     // 18: str acc -> RESULT
+        HALT_TAIL[0],
+        HALT_TAIL[1],
+        HALT_TAIL[2],
+    ]);
+    // 対照： インタプリタで書き換えなしなら acc == 100。
+    let (mut m0, mut c0) = core_with(&prog);
+    put(&mut m0, L0, desc_table(L1));
+    put(&mut m0, L1 + 8, desc_block(RAM_BASE) | (1 << 11));
+    write_mmu_config(&mut m0, L0 | (7 << 48));
+    assert_eq!(run_to_halt(&mut m0, &mut c0), SliceOutcome::Halted);
+    assert_eq!(read64(&mut m0, RESULT), 100, "interpreter: acc");
+
+    let (mut m, mut c) = run_stage5_mmu_manual(&prog);
+    // ループブロックが形成されるまで小さいスライスで進める
+    // （100回ループの途中で止まる。形成は4回目の訪問で起きる）。
+    let mut formed = false;
+    for _ in 0..100 {
+        let (o, _) = c.run_slice(&mut m.bus, 64).unwrap();
+        if c.jit_stats().unwrap().formed >= 1 {
+            formed = true;
+            break;
+        }
+        assert_eq!(o, SliceOutcome::SliceExhausted, "形成前に終了した");
+    }
+    assert!(formed, "ループブロックが形成されなかった");
+    // ループ本体の acc += 1 を acc += 2 に書き換え（RAM へ直接）。
+    load_words(&mut m, RAM_BASE + 13 * 4, &[add_imm(0, 0, 2)]);
+    // ASIDE1IS（ASID 7）をテスト側から発行し、ブロックに印を付ける。
+    c.jit_tlbi(3, 2, 7u64 << 48);
+    assert_eq!(run_to_halt(&mut m, &mut c), SliceOutcome::Halted);
+    let st = c.jit_stats().unwrap();
+    assert_eq!(st.tlbi_precise_events, 1);
+    assert_eq!(st.reval_marked, 1, "一致ASIDのブロックに印が付いていない: {st:?}");
+    assert_eq!(st.reval_checked, 1, "印付きブロックの照合が走っていない: {st:?}");
+    assert_eq!(st.reval_mismatch, 1, "変わったコードが不一致と判定されていない: {st:?}");
+    assert_eq!(st.tlbi_precise_dropped, 0, "ASIDE1 でブロックが落ちた: {st:?}");
+    assert_eq!(st.epoch_bumps, 3, "MMU有効化の3回以外にエポックが進んだ: {st:?}");
+    assert_eq!(st.formed, 2, "再形成されていない: {st:?}");
+    assert_eq!(st.formed_reform, 1, "再形成が記録されていない: {st:?}");
+    assert_eq!(st.form_reuse_hits, 0, "変わった内容で再利用が起きた: {st:?}");
+    // 書き換え前の反復は acc+=1、書き換え後は acc+=2 で進むため、
+    // 最終 acc は旧コードのみの100より大きく、新コードのみの200より小さい。
+    // 100ちょうどなら古いブロックがそのまま実行されたことになる。
+    let acc = read64(&mut m, RESULT);
+    assert!(acc > 100 && acc < 200, "新コードが実行されていない: acc={acc}");
+}
+
+/// 第5段： Host モードでは、要再検証の印が付いたブロックは
+/// jit_chain_lookup から返さない。連結経由では照合が走らないため、
+/// 未検証のまま Host 側で実行されるのを防ぐ（制御は Rust 側
+/// ディスパッチに戻り、そこで照合される）。
+/// プログラムは SYS（ASIDE1IS）の後にループへ戻らず halt するため、
+/// halt 時点で印は残ったまま（reval_checked == 0）になる。
+#[test]
+fn jit_stage5_host_chain_lookup_skips_marked_block() {
+    // 本体： 20回ループの後に ASIDE1IS を発行して halt。LOOP は idx 13。
+    let mut prog: Vec<u32> = MMU_ENABLE_PREFIX.to_vec();
+    prog.extend_from_slice(&[
+        movz(19, 0, 0),          // 11: i = 0
+        movz(0, 0, 0),           // 12: acc = 0
+        add_imm(0, 0, 1),        // 13: LOOP: acc += 1
+        add_imm(19, 19, 1),      // 14: i += 1
+        subs_imm(19, 20),        // 15: cmp i, #20
+        b_cond(0xB, 16, 13),     // 16: b.lt LOOP
+        movz(22, 0, 0),          // 17: x22 = 0
+        movk(22, 7, 3),          // 18: x22 = 7 << 48
+        SYS_ASIDE1IS,            // 19: tlbi aside1is, x22
+        movz(3, 0x4000, 1),      // 20: x3 = RAM_BASE
+        str64(0, 3, 0x1000),     // 21: str acc -> RESULT
+        HALT_TAIL[0],
+        HALT_TAIL[1],
+        HALT_TAIL[2],
+    ]);
+    let (mut m, mut c) = core_with(&prog);
+    put(&mut m, L0, desc_table(L1));
+    put(&mut m, L1 + 8, desc_block(RAM_BASE) | (1 << 11));
+    write_mmu_config(&mut m, L0 | (7 << 48));
+    c.jit_enable(JitMode::Host);
+    // ホスト側コンパイルを一切サービスしないまま最後まで走らせる。
+    // ブロックは形成されるが未準備のため全て decline され、実行は
+    // インタプリタが担う。SYS はインタプリタ経由で印を付ける。
+    assert_eq!(run_to_halt(&mut m, &mut c), SliceOutcome::Halted);
+    assert_eq!(read64(&mut m, RESULT), 20);
+    let st = c.jit_stats().unwrap();
+    assert_eq!(st.tlbi_precise_events, 1);
+    assert_eq!(st.reval_marked, 1, "一致ASIDのブロックに印が付いていない: {st:?}");
+    assert_eq!(st.reval_checked, 0, "halt までに照合が走った: {st:?}");
+    // コンパイルを登録して host_ready を立てても、印付きブロックは
+    // 連結照会から返ってこないこと。
+    let mut registered = Vec::new();
+    while let Some((id, _)) = c.jit_pending() {
+        c.jit_host_register(id, true);
+        registered.push(id);
+    }
+    assert!(!registered.is_empty(), "形成済みブロックが pending に無い");
+    let loop_pc = RAM_BASE + 13 * 4;
+    assert_eq!(
+        c.jit_chain_lookup(loop_pc, 100_000),
+        None,
+        "要再検証のブロックが連結照会から返った"
+    );
+}
+
+// ---------- 第6段： タイマ満期をまたぐブロックの辞退 ----------
+
+/// 第6段のテスト用プログラム： セットアップ7命令＋50命令ループ×20回。
+/// 満期（CVAL）は10周目の途中に置く。割り込みハンドラは ELR_EL1 を
+/// RESULT に書いて停止する（VBAR+0x280 = RAM_BASE+0x2280）。
+/// 戻り値： (メインのプログラム, ハンドラ)。
+fn timer_crossing_program() -> (Vec<u32>, [u32; 5]) {
+    let mut prog: Vec<u32> = vec![
+        movz(1, 0x1000, 0),  // 0: x1 = 0x1000
+        movk(1, 0x4000, 1),  // 1: x1 = RESULT (0x40001000)
+        movz(10, 0x2000, 0), // 2: x10 = 0x2000
+        movk(10, 0x4000, 1), // 3: x10 = VBAR (0x40002000)
+        0xD518_C00A,         // 4: msr vbar_el1, x10
+        movz(2, 20, 0),      // 5: x2 = 20 (iterations)
+        movz(0, 0, 0),       // 6: x0 = 0 (acc)
+    ];
+    // 7: LOOP（48× add + subs + b.ne = 50命令）
+    for _ in 0..48 {
+        prog.push(add_imm(0, 0, 1)); // add x0, x0, #1
+    }
+    prog.push(0xF100_0442); // subs x2, x2, #1
+    prog.push(b_cond(0x1, 56, 7)); // b.ne LOOP
+    prog.extend_from_slice(&HALT_TAIL);
+    let handler: [u32; 5] = [
+        0xD538_4020, // mrs x0, elr_el1
+        0xF900_0020, // str x0, [x1]
+        HALT_TAIL[0],
+        HALT_TAIL[1],
+        HALT_TAIL[2],
+    ];
+    (prog, handler)
+}
+
+/// 第6段のテスト用マシン組み立て： GIC（PPI 27＝仮想タイマ）と
+/// タイマ・DAIF をテスト側から直接設定する。ゲストのセットアップ
+/// コードは VBAR だけを持つ（GIC の MMIO 設定をゲストに書かせない）。
+fn timer_crossing_setup(
+    machine: &mut Machine,
+    core: &mut Arm64Core,
+    prog: &[u32],
+    handler: &[u32],
+    cval: u64,
+) {
+    use goma_core::cpu::arm64::gic::{GicDistributor, GicRedistributor};
+    load_words(machine, RAM_BASE, prog);
+    load_words(machine, RAM_BASE + 0x2280, handler);
+    let gic = core.gic_handle();
+    machine
+        .bus
+        .map_device(0x0800_0000, 0x1_0000, Box::new(GicDistributor(gic.clone())));
+    machine
+        .bus
+        .map_device(0x080A_0000, 0x2_0000, Box::new(GicRedistributor(gic.clone())));
+    // GICD_CTLR: EnableGrp0 | EnableGrp1NS
+    machine.bus.write(0x0800_0000, 4, 0b11).unwrap();
+    // GICR IGROUPR0 / ISENABLER0: PPI 27 をグループ1・有効に
+    machine.bus.write(0x080A_0000 + 0x1_0080, 4, 1u64 << 27).unwrap();
+    machine.bus.write(0x080A_0000 + 0x1_0100, 4, 1u64 << 27).unwrap();
+    {
+        let mut g = gic.borrow_mut();
+        g.icc_pmr = 0xFF;
+        g.set_igrpen1(true);
+    }
+    core.daif = 0b1101; // I だけマスク解除
+    core.sys.cntv_cval = cval;
+    core.sys.cntv_ctl = 1; // 仮想タイマ有効
+}
+
+/// 第6段： タイマ割り込みの配送点がインタプリタと JIT で一致すること。
+///
+/// 満期は10周目の23命令目（全体で480命令目）に置く。ガードが無ければ
+/// JIT は50命令ブロックを原子的に実行してしまい、割り込みは次の
+/// ブロック境界（ループ先頭、満期より27命令遅い）で取られる。ガードが
+/// あればブロックは辞退され、インタプリタが満期の命令ちょうどで割り
+/// 込みを取る。両モードの ELR（＝割り込まれた命令のアドレス）と
+/// cycles が一致すれば配送点が一致したことになる。
+/// さらに JIT 統計 decline_timer が増えることで、ガードが実際に発火
+/// したことも確認する（「成功したふり」をしない）。
+#[test]
+fn jit_stage6_timer_irq_delivery_matches_interpreter() {
+    // セットアップ7命令＋ループ50命令×20回。満期は10周目の途中。
+    // ループブロックは5周目入口で形成され（seen が4回目の訪問で
+    // HOT_THRESHOLD に達する）、5〜9周目を JIT が実行してから、
+    // 10周目入口でガードが辞退する。
+    const SETUP_LEN: u64 = 7;
+    const LOOP_LEN: u64 = 50;
+    const CVAL: u64 = SETUP_LEN + 9 * LOOP_LEN + 23; // 480
+    const LOOP_START: u64 = RAM_BASE + SETUP_LEN * 4;
+    const EXPECT_ELR: u64 = LOOP_START + 23 * 4;
+
+    let (prog, handler) = timer_crossing_program();
+
+    // インタプリタ実行（基準）
+    let (mut m1, mut c1) = core_with(&prog);
+    timer_crossing_setup(&mut m1, &mut c1, &prog, &handler, CVAL);
+    assert_eq!(run_to_halt(&mut m1, &mut c1), SliceOutcome::Halted);
+    let elr_interp = read64(&mut m1, RESULT);
+    let cycles_interp = c1.cycles;
+
+    // JIT (Native) 実行
+    let (mut m2, mut c2) = core_with(&prog);
+    timer_crossing_setup(&mut m2, &mut c2, &prog, &handler, CVAL);
+    c2.jit_enable(JitMode::Native);
+    assert_eq!(run_to_halt(&mut m2, &mut c2), SliceOutcome::Halted);
+    let elr_jit = read64(&mut m2, RESULT);
+    let cycles_jit = c2.cycles;
+    let st = c2.jit_stats().unwrap();
+
+    assert_eq!(elr_interp, EXPECT_ELR, "インタプリタの配送点が想定と違う");
+    assert_eq!(
+        elr_jit, elr_interp,
+        "JIT の割り込み配送点がインタプリタとずれている: jit={elr_jit:#x} interp={elr_interp:#x}"
+    );
+    assert_eq!(
+        cycles_jit, cycles_interp,
+        "配送までの cycles がずれている: jit={cycles_jit} interp={cycles_interp}"
+    );
+    assert_eq!(cycles_jit, CVAL + 5, "ハンドラ5命令分の cycles が合わない");
+    assert!(
+        st.insns_executed >= 50,
+        "JIT がループブロックを一度も実行していない: {st:?}"
+    );
+    assert!(
+        st.decline_timer >= 1,
+        "タイマ満期の辞退が一度も発火していない（ガードが働いていない）: {st:?}"
+    );
+}
+
+/// 第6段の残り穴： タイマ満期がブロック境界ちょうどに来る場合。
+///
+/// 2つの異なるブロック（A: 11命令、B: 12命令）を連鎖させ、満期を
+/// ブロックAの先頭（＝前ブロックの末尾）に置く。`cycles_to_next_timer_at`
+/// は満期済みを None（残り時間なし）として返すため、従来のガードは
+/// 満期ちょうどのチェーン継続を素通りし、割り込みが遅れて取られた。
+/// インタプリタは満期ちょうどで取る。両モードの ELR と cycles が
+/// 一致すれば、チェーン越しの配送点も一致したことになる。
+#[test]
+fn jit_stage6_timer_irq_at_block_boundary_matches_interpreter() {
+    // セットアップ7命令＋反復（A=11命令＋B=12命令）×20回。
+    // 満期は9反復目のブロックA先頭（全体で191命令目）に置く。
+    // ブロックA・Bは4反復目までに形成され、5反復目以降はチェーンで実行される。
+    // （A末尾の b の飛び先と B の間に nop を1つ挟む： b の飛び先が
+    // 直後の命令だと pc == insn_pc+4 となり jit_leader が立たず、
+    // B が形成候補にならないため。nop は実行されない。）
+    const SETUP_LEN: u64 = 7;
+    const A_LEN: u64 = 11;
+    const B_LEN: u64 = 12;
+    const ITER_LEN: u64 = A_LEN + B_LEN; // 23
+    const CVAL: u64 = SETUP_LEN + 8 * ITER_LEN; // 191
+    const LOOP_A: u64 = RAM_BASE + SETUP_LEN * 4;
+
+    let mut prog: Vec<u32> = vec![
+        movz(1, 0x1000, 0),  // 0: x1 = 0x1000
+        movk(1, 0x4000, 1),  // 1: x1 = RESULT (0x40001000)
+        movz(10, 0x2000, 0), // 2: x10 = 0x2000
+        movk(10, 0x4000, 1), // 3: x10 = VBAR (0x40002000)
+        0xD518_C00A,         // 4: msr vbar_el1, x10
+        movz(2, 20, 0),      // 5: x2 = 20 (iterations)
+        movz(0, 0, 0),       // 6: x0 = 0 (acc)
+    ];
+    // 7: LOOP_A（add×10＋b LOOP_B）= 11命令
+    for _ in 0..10 {
+        prog.push(add_imm(0, 0, 1));
+    }
+    prog.push(b(17, 19));
+    prog.push(0xD503_201F); // 18: nop（実行されない。B を非フォールスルーにするため）
+    // 19: LOOP_B（add×10＋subs＋b.ne LOOP_A）= 12命令
+    for _ in 0..10 {
+        prog.push(add_imm(0, 0, 1));
+    }
+    prog.push(0xF100_0442); // subs x2, x2, #1
+    prog.push(b_cond(0x1, 30, 7)); // b.ne LOOP_A
+    prog.extend_from_slice(&HALT_TAIL);
+    let handler: [u32; 5] = [
+        0xD538_4020, // mrs x0, elr_el1
+        0xF900_0020, // str x0, [x1]
+        HALT_TAIL[0],
+        HALT_TAIL[1],
+        HALT_TAIL[2],
+    ];
+
+    // インタプリタ実行（基準）
+    let (mut m1, mut c1) = core_with(&prog);
+    timer_crossing_setup(&mut m1, &mut c1, &prog, &handler, CVAL);
+    assert_eq!(run_to_halt(&mut m1, &mut c1), SliceOutcome::Halted);
+    let elr_interp = read64(&mut m1, RESULT);
+    let cycles_interp = c1.cycles;
+
+    // JIT (Native) 実行
+    let (mut m2, mut c2) = core_with(&prog);
+    timer_crossing_setup(&mut m2, &mut c2, &prog, &handler, CVAL);
+    c2.jit_enable(JitMode::Native);
+    assert_eq!(run_to_halt(&mut m2, &mut c2), SliceOutcome::Halted);
+    let elr_jit = read64(&mut m2, RESULT);
+    let cycles_jit = c2.cycles;
+    let st = c2.jit_stats().unwrap();
+
+    assert_eq!(elr_interp, LOOP_A, "インタプリタの配送点が想定と違う");
+    assert_eq!(
+        elr_jit, elr_interp,
+        "JIT の割り込み配送点がインタプリタとずれている: jit={elr_jit:#x} interp={elr_interp:#x}"
+    );
+    assert_eq!(
+        cycles_jit, cycles_interp,
+        "配送までの cycles がずれている: jit={cycles_jit} interp={cycles_interp}"
+    );
+    assert_eq!(cycles_jit, CVAL + 5, "ハンドラ5命令分の cycles が合わない");
+    assert!(
+        st.insns_executed >= 50,
+        "JIT がブロックを一度も実行していない: {st:?}"
+    );
+    assert!(
+        st.decline_timer >= 1,
+        "タイマ満期の辞退が一度も発火していない（ガードが働いていない）: {st:?}"
+    );
+}
+
+/// 第6段： Host 連結でもタイマ満期をまたぐブロックは返さないこと。
+/// タイマを武装せずにループを走らせてブロックを形成させ、コンパイルを
+/// 登録してから満期を現在時刻の23命令先（ブロック長50より短い）に置く。
+/// このとき連結照会は None を返すこと。満期を100命令先に置き直すと
+/// Some(id) に戻ること（ガードが「またがない」場合は通す）。
+#[test]
+fn jit_stage6_host_chain_lookup_skips_timer_crossing_block() {
+    let (prog, handler) = timer_crossing_program();
+    let (mut m, mut c) = core_with(&prog);
+    // タイマ無しで走らせる（cntv_ctl=0 のまま。満期が無いので
+    // ガードは発火せず、ループは20周して HALT_TAIL で停止する）。
+    load_words(&mut m, RAM_BASE, &prog);
+    load_words(&mut m, RAM_BASE + 0x2280, &handler);
+    c.jit_enable(JitMode::Host);
+    assert_eq!(run_to_halt(&mut m, &mut c), SliceOutcome::Halted);
+    let st = c.jit_stats().unwrap();
+    assert!(st.formed >= 1, "ループブロックが形成されていない: {st:?}");
+    assert_eq!(
+        st.decline_timer, 0,
+        "タイマ無しのはずが辞退が発火している: {st:?}"
+    );
+    // コンパイルを登録して host_ready を立てる。
+    let mut registered = Vec::new();
+    while let Some((id, _)) = c.jit_pending() {
+        c.jit_host_register(id, true);
+        registered.push(id);
+    }
+    assert!(!registered.is_empty(), "形成済みブロックが pending に無い");
+
+    let loop_pc = RAM_BASE + 7 * 4;
+    // 満期を現在 cycles の23命令先に置く（ブロック長50より短い）。
+    c.sys.cntv_cval = c.cycles + 23;
+    c.sys.cntv_ctl = 1;
+    assert_eq!(
+        c.jit_chain_lookup(loop_pc, 100_000),
+        None,
+        "タイマ満期をまたぐブロックが連結照会から返った"
+    );
+    // 満期を100命令先に置き直す（ブロック長50より長い）と通る。
+    // ただし自己ループブロックは予算いっぱいまで回るため、照会時の
+    // 予算も100に絞る（最大実行数 floor(100/50)*50 = 100 が満期と
+    // ちょうど一致し、またがない）。予算100_000のままでは最大実行数
+    // が100_000になり、やはり None が正しい。
+    c.sys.cntv_cval = c.cycles + 100;
+    assert!(
+        c.jit_chain_lookup(loop_pc, 100).is_some(),
+        "タイマ満期をまたがないのにブロックが返ってこない"
+    );
+    assert_eq!(
+        c.jit_chain_lookup(loop_pc, 100_000),
+        None,
+        "自己ループの最大実行数が満期を超えるのにブロックが返った"
+    );
+}
+
+/// 第6段（続き）： DAIFでマスクされた保留中の割り込みの配送点が
+/// インタプリタと JIT で一致すること。
+///
+/// 仕組み： Aループ（daifclr→ADD群→daifset）とBループ（ADD群のみ）を
+/// 交互に回す。タイマ満期は2周目のBループの途中に置く。Bにはマスク
+/// 解除が無いため、満期を過ぎても割り込みは保留されたままBを抜け、
+/// 3周目のAループ先頭で初めて解除可能になる。ガードが無ければ JIT は
+/// Aのブロック（daifclrを含む）を原子的に実行してしまい、割り込みは
+/// Aの末尾（次の命令）で取られる。ガードがあれば A のブロックは辞退
+/// され、インタプリタが daifclr の直後で割り込みを取る。両モードの
+/// ELR が一致すれば配送点が一致したことになる。decline_irq_masked が
+/// 増えることで、ガードが実際に発火したことも確認する。
+#[test]
+fn jit_stage6_masked_irq_delivery_matches_interpreter() {
+    // セットアップ7命令＋外周（A 500＋B 500＋外周2命令）。満期は
+    // 2周目のBループの23命令目。3周目のAループ先頭で割り込みを取る。
+    const SETUP_LEN: u64 = 7;
+    const CVAL: u64 = SETUP_LEN + 1004 + 1 + 500 + 1 + 23; // 1536
+    const A_HEAD: u64 = RAM_BASE + 8 * 4;
+    const EXPECT_ELR: u64 = A_HEAD + 4; // daifclr の直後の ADD
+
+    // Aループ: daifclr, 46×add, daifset, subs, b.ne（50命令）
+    // Bループ: 48×add, subs, b.ne（50命令）
+    let mut prog: Vec<u32> = vec![
+        movz(1, 0x1000, 0),  // 0: x1 = 0x1000
+        movk(1, 0x4000, 1),  // 1: x1 = RESULT (0x40001000)
+        movz(10, 0x2000, 0), // 2: x10 = 0x2000
+        movk(10, 0x4000, 1), // 3: x10 = VBAR (0x40002000)
+        0xD518_C00A,         // 4: msr vbar_el1, x10
+        movz(5, 3, 0),       // 5: x5 = 3 (rounds; 3周目で割り込みを取る)
+        movz(0, 0, 0),       // 6: x0 = 0 (acc)
+        movz(2, 10, 0),      // 7: OUTER: x2 = 10
+        0xD503_42FF,         // 8: A_LOOP: msr daifclr, #2
+    ];
+    for _ in 0..46 {
+        prog.push(add_imm(0, 0, 1)); // 9..54: add x0, x0, #1
+    }
+    prog.push(0xD503_42DF); // 55: msr daifset, #2
+    prog.push(0xF100_0442); // 56: subs x2, x2, #1
+    prog.push(b_cond(0x1, 57, 8)); // 57: b.ne A_LOOP
+    prog.push(movz(3, 10, 0)); // 58: x3 = 10
+    for _ in 0..48 {
+        prog.push(add_imm(0, 0, 1)); // 59..106: B_LOOP: add x0, x0, #1
+    }
+    prog.push(0xF100_0463); // 107: subs x3, x3, #1
+    prog.push(b_cond(0x1, 108, 59)); // 108: b.ne B_LOOP
+    prog.push(0xF100_04A5); // 109: subs x5, x5, #1
+    prog.push(b_cond(0x1, 110, 7)); // 110: b.ne OUTER
+    prog.extend_from_slice(&HALT_TAIL);
+
+    let handler: [u32; 5] = [
+        0xD538_4020, // mrs x0, elr_el1
+        0xF900_0020, // str x0, [x1]
+        HALT_TAIL[0],
+        HALT_TAIL[1],
+        HALT_TAIL[2],
+    ];
+
+    // インタプリタ実行（基準）。DAIFは最初からマスクしたままにする
+    // （timer_crossing_setup は I を解除するため、上書きする）。
+    let (mut m1, mut c1) = core_with(&prog);
+    timer_crossing_setup(&mut m1, &mut c1, &prog, &handler, CVAL);
+    c1.daif = 0b1111;
+    assert_eq!(run_to_halt(&mut m1, &mut c1), SliceOutcome::Halted);
+    let elr_interp = read64(&mut m1, RESULT);
+    let cycles_interp = c1.cycles;
+
+    // JIT (Native) 実行
+    let (mut m2, mut c2) = core_with(&prog);
+    timer_crossing_setup(&mut m2, &mut c2, &prog, &handler, CVAL);
+    c2.daif = 0b1111;
+    c2.jit_enable(JitMode::Native);
+    assert_eq!(run_to_halt(&mut m2, &mut c2), SliceOutcome::Halted);
+    let elr_jit = read64(&mut m2, RESULT);
+    let cycles_jit = c2.cycles;
+    let st = c2.jit_stats().unwrap();
+
+    assert_eq!(elr_interp, EXPECT_ELR, "インタプリタの配送点が想定と違う");
+    assert_eq!(
+        elr_jit, elr_interp,
+        "JIT の割り込み配送点がインタプリタとずれている: jit={elr_jit:#x} interp={elr_interp:#x}"
+    );
+    assert_eq!(
+        cycles_jit, cycles_interp,
+        "配送までの cycles がずれている: jit={cycles_jit} interp={cycles_interp}"
+    );
+    assert_eq!(cycles_jit, 2022, "ハンドラまでの cycles が合わない");
+    assert!(
+        st.insns_executed >= 500,
+        "JIT がループブロックを一度も実行していない: {st:?}"
+    );
+    assert!(
+        st.decline_irq_masked >= 1,
+        "保留マスク割り込みの辞退が一度も発火していない（ガードが働いていない）: {st:?}"
+    );
+}
+
+// ---------- 第6段の残り穴： IC IVAU の無効化（2026-12-08 の実ブート分岐の真因） ----------
+
+/// 第6段の残り穴： IC IVAU を JIT ブロック内で no-op 化すると、ジャンプ
+/// ラベルのパッチが JIT に見えなくなる。
+///
+/// 実ブート（2026-12-08 の diffboot 二分探索で窓 (86.41M, 86.412M] に
+/// 絞った）では、`dynamic_might_resched` 先頭の NOP サイトが
+/// `static_key_enable(sk_dynamic_preempt_schedule)` で `b` へパッチ
+/// された後も、JIT は古い NOP を含むブロックを実行し続け、インタプリタ
+/// と 3 命令の位相ずれを起こした。パッチの書き込みは fixmap 別名 VA
+/// 経由のため `jit_note_store` の VA ページ判定をすり抜け、唯一の通知
+/// である IC IVAU が `system_form` で `SysForm::Nop` になっていたため、
+/// 無効化が完全に失われていた。真因はエンコードの見落とし：実ブートの
+/// `ic ivau` は op1=3（0xd50b7523）で、op1=0 前提の判定では Nop 化
+/// され、インタプリタ側の exec_sys でも op1=3 の IC は DC の no-op に
+/// 落ちていた。テストの命令語も 0xD50B_7534（op1=3）を使うこと。
+///
+/// テスト： 小関数 f（先頭 NOP → add #1 → ret）をループから 16 回呼ぶ。
+/// 8 回呼んだところでテスト側が RAM を直接書き換え、f 先頭の NOP を
+/// `b alt`（alt： add #100 → ret）に変える（ゲストのストア経路だと
+/// jit_note_store が先に落としてしまうため直接書き換え＝fixmap 別名
+/// ストアの再現）。ゲストは毎反復 `ic ivau, x20` を実行する。IC が
+/// 正しく無効化すれば、書き換え後の呼び出しは alt を通り acc は
+/// 8*1 + 8*100 = 808 になる（スライス境界のずれで多少前後するため
+/// 範囲で判定）。無効化が壊れていれば古いブロックが実行され続け、
+/// acc は 16 のままになる。
+#[test]
+fn jit_stage6_ic_ivau_invalidates_block() {
+    fn bl(from: i32, to: i32) -> u32 {
+        0x9400_0000 | (((to - from) as u64 & 0x3FF_FFFF) as u32)
+    }
+    const IC_IVAU_X20: u32 = 0xD50B_7534; // ic ivau, x20（op1=3, crn=7, crm=5, op2=1）
+    const NOP: u32 = 0xD503_201F;
+    const RET: u32 = 0xD65F_03C0;
+    const B_ALT: u32 = 0x1400_0003; // b +3命令（idx17 → idx20）
+    let prog: &[u32] = &[
+        movz(0, 0, 0),           // 0: acc = 0
+        movz(19, 0, 0),          // 1: i = 0
+        movz(20, 0x4000, 1),     // 2: x20 = RAM_BASE
+        add_imm(20, 20, 68),     // 3: x20 = &f (idx17)
+        movz(21, 0x4000, 1),     // 4: x21 = RAM_BASE
+        0x9140_06B5,             // 5: add x21, x21, #1, lsl #12 (= RESULT)
+        IC_IVAU_X20,             // 6: loop: ic ivau, x20
+        bl(7, 17),               // 7: bl f
+        add_imm(19, 19, 1),      // 8: i += 1
+        str64(19, 21, 0),        // 9: RESULT = i（呼び出し回数。テストがポーリング）
+        subs_imm(19, 16),        // 10: cmp i, #16
+        b_cond(0xB, 11, 6),      // 11: b.lt loop
+        movz(3, 0x4000, 1),      // 12: x3 = RAM_BASE
+        str64(0, 3, 0x1000),     // 13: RESULT = acc
+        HALT_TAIL[0],            // 14
+        HALT_TAIL[1],            // 15
+        HALT_TAIL[2],            // 16
+        NOP,                     // 17: f: ジャンプラベル・サイト
+        add_imm(0, 0, 1),        // 18: acc += 1
+        RET,                     // 19: ret
+        add_imm(0, 0, 100),      // 20: alt: acc += 100
+        RET,                     // 21: ret
+    ];
+    let (mut m, mut c) = core_with(prog);
+    c.jit_enable(JitMode::Native);
+    // 8回呼んだところでパッチする（f のブロックが形成された後であること）。
+    // RESULT（呼び出し回数）をスライスごとにポーリングする。
+    let mut patched = false;
+    let mut outcome = SliceOutcome::SliceExhausted;
+    for _ in 0..100 {
+        let (o, _) = c.run_slice(&mut m.bus, 64).unwrap();
+        outcome = o;
+        if o != SliceOutcome::SliceExhausted {
+            break;
+        }
+        let done = read64(&mut m, RESULT);
+        if !patched && done >= 8 && done < 16 {
+            // f 先頭の NOP を `b alt` に直接書き換える（fixmap 別名ストアの再現）。
+            load_words(&mut m, RAM_BASE + 17 * 4, &[B_ALT]);
+            patched = true;
+        }
+    }
+    assert!(patched, "パッチする前にゲストが終わった");
+    assert_eq!(outcome, SliceOutcome::Halted, "ゲストが halt しなかった");
+    let acc = read64(&mut m, RESULT);
+    // 書き換え前は acc+=1、書き換え後は acc+=100。パッチ時点のずれで
+    // 115〜808 の範囲になる。16 ちょうどなら古いブロックが実行された。
+    assert!(
+        acc > 100 && acc <= 808,
+        "IC IVAU で無効化されず古いブロックが実行された: acc={acc}"
+    );
+    let st = c.jit_stats().unwrap();
+    assert!(
+        st.tlbi_precise_dropped >= 1,
+        "IC IVAU でブロックが一度も落ちていない: {st:?}"
+    );
+    assert!(
+        st.insns_executed > 0,
+        "JIT が一度も実行していない: {st:?}"
+    );
+}
+
+/// 第6段の続き（2026-12-10 measure-jit で発見）： Host モードで
+/// 未コンパイル（pending 中）のブロックが IC IVAU で落とされると、
+/// その id が pending 先頭に残り、`jit_pending` が None を返し続けて
+/// キュー全体が永久に詰まる。以後に形成されたブロックは一切
+/// コンパイルされず、カバレッジが 86.7%（第5段）→47.7% に落ちた
+/// （decline_not_ready 3.18M→51.3M、host_compiles 32,099→24,053）。
+/// 落としたブロックが再形成されれば同じ id で復活して詰まりは解けるが、
+/// 一度きりのコードでは解けない。落下経路で pending も掃除すること。
+#[test]
+fn jit_stage6_host_pending_survives_ic_drop_of_uncompiled_block() {
+    // ループA（idx3）→ ic ivau 自ページ → ループB（idx13、別PC）→ halt。
+    // ホスト側コンパイルは一切サービスしないため、A・B とも未準備のまま
+    // pending に積まれる。IC で A が落ちた後、B が取り出せることが要件。
+    let prog: &[u32] = &[
+        movz(19, 0, 0),       // 0: i = 0
+        movz(0, 0, 0),        // 1: acc = 0
+        movz(22, 0x4000, 1),  // 2: x22 = RAM_BASE
+        add_imm(0, 0, 1),     // 3: LOOP_A: acc += 1
+        add_imm(19, 19, 1),   // 4: i += 1
+        subs_imm(19, 20),     // 5: cmp i, #20
+        b_cond(0xB, 6, 3),    // 6: b.lt LOOP_A
+        0xD50B_7536,          // 7: ic ivau, x22（op1=3、自ページのブロックを落とす）
+        movz(19, 0, 0),       // 8: i = 0
+        b(9, 11),             // 9: b LOOP_B へ（間に nop を挟みリーダにする）
+        0xD503_201F,          // 10: nop
+        add_imm(0, 0, 2),     // 11: LOOP_B: acc += 2
+        add_imm(19, 19, 1),   // 12: i += 1
+        subs_imm(19, 20),     // 13: cmp i, #20
+        b_cond(0xB, 14, 11),  // 14: b.lt LOOP_B
+        movz(3, 0x4000, 1),   // 15: x3 = RAM_BASE
+        str64(0, 3, 0x1000),  // 16: RESULT = acc
+        HALT_TAIL[0],         // 17
+        HALT_TAIL[1],         // 18
+        HALT_TAIL[2],         // 19
+    ];
+    let (mut m, mut c) = core_with(prog);
+    c.jit_enable(JitMode::Host);
+    assert_eq!(run_to_halt(&mut m, &mut c), SliceOutcome::Halted);
+    assert_eq!(read64(&mut m, RESULT), 60);
+    let st = c.jit_stats().unwrap();
+    assert!(
+        st.tlbi_precise_dropped >= 1,
+        "IC IVAU でブロックが落ちていない（テスト前提が崩れている）: {st:?}"
+    );
+    // pending を全て登録できること（先頭の死んだ id で詰まらないこと）
+    let mut registered = Vec::new();
+    while let Some((id, _)) = c.jit_pending() {
+        c.jit_host_register(id, true);
+        registered.push(id);
+    }
+    assert!(
+        !registered.is_empty(),
+        "pending キューが死んだ id で詰まっている（登録できたブロックが無い）"
+    );
+    let loop_b_pc = RAM_BASE + 11 * 4;
+    let id = c.jit_chain_lookup(loop_b_pc, 100_000).expect(
+        "IC 落下後に形成されたブロックBが未準備のまま（pending 詰まり）",
+    );
+    assert!(registered.contains(&id));
+}

@@ -14,6 +14,7 @@ pub mod cpu;
 pub mod engine;
 pub mod error;
 pub mod machine;
+pub mod persist;
 pub mod personality;
 pub mod virt;
 /// ホスト境界（設計書 §7）。wasm32 でのみ有効な薄い窓口。

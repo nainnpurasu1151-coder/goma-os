@@ -1373,9 +1373,9 @@ impl Arm64Core {
             (0, 8) => {
                 // TLBI： インタプリタTLBは全変種で全消去する（キャッシュの
                 // 全消去は常に安全）。JIT側は第3段で精密化した： VA単位の
-                // 変種は該当ページのブロックだけを落とし、それ以外
-                // （全体・ASID単位・分類不能）はエポック前進で従来どおり
-                // 全ブロックを到達不能にする。
+                // 変種は該当ページのブロックだけを落とし、第4段では ASIDE1
+                // 系も該当ASIDのブロックだけを落とす。全体・分類不能だけが
+                // エポック前進で従来どおり全ブロックを到達不能にする。
                 self.jit_note_tlbi(crm, op2);
                 self.flush_tlb();
                 let operand = self.reg(rt);
@@ -1414,21 +1414,35 @@ impl Arm64Core {
                 // GIC連動の IG/CG 系）： キャッシュが無いモデルでは全て no-op
             }
             (3, 7) => {
-                // DC（op1=3側）
-                match crm {
-                    4 => {
-                        // DC ZVA： 64バイトを実際にゼロ化する
-                        let addr = self.reg(rt) & !0x3F;
-                        for i in 0..8 {
-                            match self.write_mem(bus, addr + i * 8, 8, 0, false) {
-                                Ok(()) => {}
-                                Err(MemErr::ExceptionTaken) => return Ok(StepResult::Executed),
-                                Err(MemErr::Engine(e)) => return Err(e),
+                if crm == 5 {
+                    // IC IVAU（op1=3, crm=5, op2=1）／IALLU（op2=0）。
+                    // 実ブートの `ic ivau` は op1=3（0xd50b7523）で、
+                    // op1=0 側の IC 判定だけでは届かず、DC の no-op に
+                    // 落ちていた（2026-12-09 の実ブート分岐の真因）。
+                    match op2 {
+                        1 => {
+                            let va = self.reg(rt);
+                            self.jit_drop_page(va >> 12);
+                        }
+                        _ => self.jit_bump_epoch(),
+                    }
+                } else {
+                    // DC（op1=3側）
+                    match crm {
+                        4 => {
+                            // DC ZVA： 64バイトを実際にゼロ化する
+                            let addr = self.reg(rt) & !0x3F;
+                            for i in 0..8 {
+                                match self.write_mem(bus, addr + i * 8, 8, 0, false) {
+                                    Ok(()) => {}
+                                    Err(MemErr::ExceptionTaken) => return Ok(StepResult::Executed),
+                                    Err(MemErr::Engine(e)) => return Err(e),
+                                }
                             }
                         }
-                    }
-                    _ => {
-                        // DC CVAU 等： キャッシュ無しでは no-op
+                        _ => {
+                            // DC CVAU 等： キャッシュ無しでは no-op
+                        }
                     }
                 }
             }

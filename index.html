@@ -18,6 +18,16 @@
 <body>
 <h1>ごまOS — 自作ARM64エンジン（JIT有効）で Linux を起動</h1>
 <div id="status">読み込み中…</div>
+<div id="snap-panel" style="font-size:13px; margin:8px 0;">
+  <button id="snap-save" disabled>スナップショットを保存</button>
+  <button id="snap-delete" disabled>保存済みを削除</button>
+  <span id="snap-status">スナップショット：確認中…</span>
+  <div id="snap-restore" hidden style="margin-top:6px; padding:8px; border:1px solid #484; background:#131a13;">
+    <span id="snap-restore-info"></span><br>
+    <button id="snap-restore-go">復元して起動（速い）</button>
+    <button id="snap-restore-fresh">最初から起動</button>
+  </div>
+</div>
 <div class="row">
   <canvas id="screen" width="1024" height="768"></canvas>
 </div>
@@ -65,6 +75,181 @@ let stopped = false;
 let uartShown = 0;
 const bootWallStart = performance.now();
 
+// ---- スナップショット永続化（IndexedDB） ----
+// 保存内容： wasm の goma_snapshot_save() が作る永続化エンベロープ
+// （"GSP1"、zlib 圧縮済み。JS 側の追加圧縮は不要）＋ UART 表示テキスト。
+// 復元は goma_boot_blank() → goma_snapshot_load() → goma_uart_restore()。
+const SNAP_DB = "goma-os";
+const SNAP_STORE = "snapshots";
+const SNAP_KEY = "shell-v1";
+const snapStatusEl = document.getElementById("snap-status");
+const snapSaveBtn = document.getElementById("snap-save");
+const snapDeleteBtn = document.getElementById("snap-delete");
+const snapRestoreDiv = document.getElementById("snap-restore");
+const snapRestoreInfoEl = document.getElementById("snap-restore-info");
+let snapLine = "";        // ステータス欄に常駐表示するスナップショット情報
+let snapSaving = false;
+let autoSaved = false;   // 自動保存は1回だけ
+let chunkCount = 0;
+let fbPollCount = 0;
+let lastFbNz = -1;
+let fbStablePolls = 0;
+let restoredBase = 0;    // 復元起動時の保存時命令数（表示用）
+
+function fmtMB(bytes) { return (bytes / 1048576).toFixed(2) + " MB"; }
+function fmtInst(n) { return Number(n).toLocaleString(); }
+
+function setSnapStatus(text) { snapStatusEl.textContent = text; }
+
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(SNAP_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(SNAP_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB を開けません"));
+  });
+}
+async function idbGet() {
+  const db = await idbOpen();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(SNAP_STORE, "readonly");
+      const req = tx.objectStore(SNAP_STORE).get(SNAP_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error("読み込み失敗"));
+    });
+  } finally { db.close(); }
+}
+async function idbPut(record) {
+  const db = await idbOpen();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SNAP_STORE, "readwrite");
+      tx.objectStore(SNAP_STORE).put(record, SNAP_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error("書き込み失敗"));
+    });
+  } finally { db.close(); }
+}
+async function idbDelete() {
+  const db = await idbOpen();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SNAP_STORE, "readwrite");
+      tx.objectStore(SNAP_STORE).delete(SNAP_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error("削除失敗"));
+    });
+  } finally { db.close(); }
+}
+
+// 現在のエンジン状態をスナップショットとして IndexedDB へ保存する。
+// 失敗（QuotaExceededError 等）は黙って成功扱いにせず表示する。
+async function saveSnapshot(auto) {
+  if (!booted || snapSaving) return false;
+  snapSaving = true;
+  try {
+    const rc = ex.goma_snapshot_save();
+    if (rc === -2) { setSnapStatus("保存に失敗しました：エンジンがありません"); return false; }
+    if (rc === -3) { setSnapStatus("保存に失敗しました：boot_id が未定です"); return false; }
+    if (rc !== 0) { setSnapStatus(`保存に失敗しました (rc=${rc})`); return false; }
+    const len = ex.goma_snapshot_len();
+    const ptr = ex.goma_snapshot_ptr();
+    const bytes = new Uint8Array(mem.buffer, ptr, len).slice();
+    const bootId = ex.goma_boot_id().toString(); // u64 は BigInt で返る
+    const instructions = Number(ex.goma_instructions());
+    const record = {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      instructions,
+      bootId, // 文字列化した u64（復元時に BigInt() で戻す）
+      data: new Blob([bytes]),
+      uartText: uartEl.textContent,
+    };
+    await idbPut(record);
+    snapLine = `スナップショット：${fmtMB(len)}（保存時 ${fmtInst(instructions)} 命令）`;
+    setSnapStatus(`${auto ? "自動保存" : "保存"}しました：${fmtMB(len)}（${fmtInst(instructions)} 命令時点）`);
+    snapDeleteBtn.disabled = false;
+    return true;
+  } catch (e) {
+    setSnapStatus(`保存に失敗しました：${e && e.name ? e.name : e}`);
+    return false;
+  } finally { snapSaving = false; }
+}
+
+// 自動保存ヒューリスティクス（UI に明示）： シェル到達の目安として
+// 「800M命令以上 かつ フレームバッファの非ゼロバイト数が 2 秒間隔
+// 3 回のポーリングで ±1000 以内安定」を満たしたら 1 回だけ保存する。
+// シェル到達の確実な合図ではないため、手動の保存ボタンが本線。
+function maybeAutoSave(fbNz) {
+  if (autoSaved || !booted || stopped || fbNz < 0) return;
+  const inst = Number(ex.goma_instructions());
+  if (inst < 800_000_000) return;
+  if (lastFbNz >= 0 && Math.abs(fbNz - lastFbNz) <= 1000) {
+    fbStablePolls += 1;
+  } else {
+    fbStablePolls = 0;
+  }
+  lastFbNz = fbNz;
+  if (fbStablePolls >= 3) {
+    autoSaved = true;
+    saveSnapshot(true);
+  }
+}
+
+// 保存済みスナップショットから復元して起動する。失敗時は理由を表示し
+// false を返す（呼び出し側は通常起動へフォールバックする）。
+async function bootFromSnapshot(record) {
+  const t0 = performance.now();
+  const rcBlank = ex.goma_boot_blank();
+  if (rcBlank !== 0) {
+    setSnapStatus(`復元に失敗しました：ブランク起動ができません (rc=${rcBlank})`);
+    return false;
+  }
+  const bytes = new Uint8Array(await record.data.arrayBuffer());
+  const ptr = ex.goma_alloc(bytes.length);
+  new Uint8Array(mem.buffer, ptr, bytes.length).set(bytes);
+  const rc = ex.goma_snapshot_load(ptr, bytes.length, BigInt(record.bootId));
+  ex.goma_free(ptr, bytes.length);
+  if (rc !== 0) {
+    const err = ex.goma_snapshot_last_error();
+    const reason = { 1: "データが壊れています", 2: "永続化フォーマットの版が違います",
+      3: "スナップショット形式の版が違います", 4: "エンジンの世代が違います",
+      5: "カーネル／initramfs が保存時と違います" }[err] || `不明なエラー (${err})`;
+    setSnapStatus(`復元に失敗しました：${reason}。最初から起動します。`);
+    return false;
+  }
+  // UART 表示を保存時の内容で置き換える（実行の正しさには影響しない）。
+  const uartBytes = new TextEncoder().encode(record.uartText || "");
+  const uptr = ex.goma_alloc(uartBytes.length);
+  new Uint8Array(mem.buffer, uptr, uartBytes.length).set(uartBytes);
+  ex.goma_uart_restore(uptr, uartBytes.length);
+  ex.goma_free(uptr, uartBytes.length);
+  uartShown = 0;
+  uartEl.textContent = "";
+  restoredBase = record.instructions;
+  const secs = (performance.now() - t0) / 1000;
+  snapLine = `復元：${fmtMB(bytes.length)} を ${secs.toFixed(1)} 秒で復元（保存時 ${fmtInst(record.instructions)} 命令から続行）`;
+  setSnapStatus(snapLine);
+  jitGlue.enable();
+  booted = true;
+  snapSaveBtn.disabled = false;
+  snapDeleteBtn.disabled = false;
+  return true;
+}
+
+snapSaveBtn.addEventListener("click", () => saveSnapshot(false));
+snapDeleteBtn.addEventListener("click", async () => {
+  try {
+    await idbDelete();
+    snapLine = "";
+    setSnapStatus("保存済みスナップショットを削除しました");
+    snapDeleteBtn.disabled = true;
+  } catch (e) {
+    setSnapStatus(`削除に失敗しました：${e && e.name ? e.name : e}`);
+  }
+});
+
 function setStatus(extra) {
   const inst = Number(ex.goma_instructions());
   const secs = (performance.now() - bootWallStart) / 1000;
@@ -79,6 +264,8 @@ function setStatus(extra) {
   } catch { /* JIT統計が取れない間は行を出さない */ }
   statusEl.textContent =
     `実行命令数: ${inst.toLocaleString()} / 経過 ${secs.toFixed(1)}s / 平均 ${mips} M命令/秒` + jit +
+    (restoredBase > 0 ? `\n（復元時 ${fmtInst(restoredBase)} 命令から続行）` : "") +
+    (snapLine ? `\n${snapLine}` : "") +
     (extra ? `\n${extra}` : "");
 }
 
@@ -96,12 +283,16 @@ function refreshUart() {
   uartEl.scrollTop = uartEl.scrollHeight;
 }
 
-function present() {
+function present(countNz) {
   const ptr = ex.goma_present();
-  if (!ptr) return;
+  if (!ptr) return -1;
   const w = ex.goma_fb_width(), h = ex.goma_fb_height();
   const data = new Uint8ClampedArray(new Uint8Array(mem.buffer, ptr, w * h * 4));
   ctx.putImageData(new ImageData(data, w, h), 0, 0);
+  if (!countNz) return -1;
+  let nz = 0;
+  for (let i = 0; i < data.length; i++) if (data[i] !== 0) nz++;
+  return nz;
 }
 
 // ---- JIT ホストグルー（§8 段階3）： コアが生成した基本ブロックを
@@ -247,10 +438,10 @@ function createJitGlue(getEx, getMem) {
   function stats() {
     const ex = getEx();
     const mem = getMem();
-    const ptr = ex.goma_alloc(13 * 8);
+    const ptr = ex.goma_alloc(23 * 8);
     ex.goma_jit_stats(ptr);
-    const v = new BigUint64Array(mem.buffer.slice(ptr, ptr + 13 * 8));
-    ex.goma_free(ptr, 13 * 8);
+    const v = new BigUint64Array(mem.buffer.slice(ptr, ptr + 23 * 8));
+    ex.goma_free(ptr, 23 * 8);
     return {
       formed: Number(v[0]),
       formFailed: Number(v[1]),
@@ -265,6 +456,16 @@ function createJitGlue(getEx, getMem) {
       formReuseHits: Number(v[10]),
       tlbiPreciseEvents: Number(v[11]),
       tlbiPreciseDropped: Number(v[12]),
+      declineNever: Number(v[13]),
+      declineNotLeader: Number(v[14]),
+      declineCold: Number(v[15]),
+      declineNotReady: Number(v[16]),
+      declineBudget: Number(v[17]),
+      revalMarked: Number(v[18]),
+      revalChecked: Number(v[19]),
+      revalMismatch: Number(v[20]),
+      declineTimer: Number(v[21]),
+      declineIrqMasked: Number(v[22]),
       hostCompileCount: compileCount,
       hostCompileMs: compileMs,
       hostReuseCount: reuseCount,
@@ -285,7 +486,16 @@ function runChunk() {
     if (stopped) break;
   }
   jitGlue.service();
-  present();
+  // 自動保存のポーリングは約2秒間隔（50チャンクごと）。FB の非ゼロ
+  // バイト数を数えるのは present() に任せる。
+  chunkCount += 1;
+  let fbNz = -1;
+  if (chunkCount % 50 === 0) {
+    fbNz = present(true);
+    maybeAutoSave(fbNz);
+  } else {
+    present(false);
+  }
   refreshUart();
   setStatus();
   if (!stopped) setTimeout(runChunk, 0);
@@ -298,16 +508,10 @@ async function loadIntoWasm(url) {
   return [ptr, buf.length];
 }
 
-async function main() {
-  const wasmBytes = await (await fetch(
-    "./goma_core.wasm")).arrayBuffer();
-  const { instance } = await WebAssembly.instantiate(wasmBytes, jitGlue.imports);
-  ex = instance.exports;
-  mem = ex.memory;
-
+async function bootFresh() {
   statusEl.textContent = "カーネルと initramfs を読み込み中…";
-  const [imgPtr, imgLen] = await loadIntoWasm("./Image-6.6.142-virt");
-  const [irdPtr, irdLen] = await loadIntoWasm("./initramfs-p3.cpio.gz");
+  const [imgPtr, imgLen] = await loadIntoWasm("../fixtures/Image-6.6.142-virt");
+  const [irdPtr, irdLen] = await loadIntoWasm("../fixtures/initramfs-p3.cpio.gz");
   const rc = ex.goma_boot(imgPtr, imgLen, irdPtr, irdLen);
   ex.goma_free(imgPtr, imgLen);
   ex.goma_free(irdPtr, irdLen);
@@ -317,8 +521,46 @@ async function main() {
   }
   jitGlue.enable();
   booted = true;
+  snapSaveBtn.disabled = false;
   statusEl.textContent = "起動中…（数分かかります）";
   runChunk();
+}
+
+async function main() {
+  const wasmBytes = await (await fetch(
+    "../core/target/wasm32-unknown-unknown/release/goma_core.wasm")).arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(wasmBytes, jitGlue.imports);
+  ex = instance.exports;
+  mem = ex.memory;
+
+  // 起動時に保存済みスナップショットがあれば、復元か最初からかを選ぶ。
+  let saved = null;
+  try {
+    saved = await idbGet();
+  } catch (e) {
+    setSnapStatus(`スナップショットの確認に失敗しました：${e && e.name ? e.name : e}（最初から起動します）`);
+  }
+  if (saved && saved.data) {
+    const size = saved.data.size;
+    snapLine = `保存済み：${fmtMB(size)}（${new Date(saved.savedAt).toLocaleString()}、${fmtInst(saved.instructions)} 命令時点）`;
+    setSnapStatus(snapLine);
+    snapDeleteBtn.disabled = false;
+    snapRestoreInfoEl.textContent =
+      `保存済みスナップショットがあります：${fmtMB(size)} / 保存日時 ${new Date(saved.savedAt).toLocaleString()} / ${fmtInst(saved.instructions)} 命令時点。復元するとシェルから即再開します。`;
+    snapRestoreDiv.hidden = false;
+    const choice = await new Promise((resolve) => {
+      document.getElementById("snap-restore-go").onclick = () => resolve("restore");
+      document.getElementById("snap-restore-fresh").onclick = () => resolve("fresh");
+    });
+    snapRestoreDiv.hidden = true;
+    if (choice === "restore") {
+      if (await bootFromSnapshot(saved)) { runChunk(); return; }
+      // 復元失敗時は通常起動へフォールバックする。
+    }
+  } else {
+    setSnapStatus("スナップショット：まだありません（シェル到達後に保存できます）");
+  }
+  await bootFresh();
 }
 
 window.addEventListener("keydown", (e) => {

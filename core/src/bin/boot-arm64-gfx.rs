@@ -14,12 +14,16 @@
 
 use std::io::Write;
 use std::process::ExitCode;
+use std::time::Instant;
 
-use goma_core::cpu::SliceOutcome;
+use goma_core::cpu::arm64::jit::JitMode;
+use goma_core::cpu::{CpuCore, SliceOutcome};
 use goma_core::engine::Engine;
 use goma_core::machine::control::InputEventKind;
+use goma_core::persist::{boot_id, encode_persist};
 use goma_core::virt::{
     build_virt_machine_p3, prepare_linux_boot, FB_BASE, FB_HEIGHT, FB_SIZE, FB_STRIDE, FB_WIDTH,
+    RAM_BASE,
 };
 
 const SLICE: u64 = 1_000_000;
@@ -155,6 +159,57 @@ fn log_text(engine: &Engine) -> String {
     String::from_utf8_lossy(&engine.output).into_owned()
 }
 
+/// シェルへ `echo FB_ALIVE_$((6*7))` を打ち、画面が変化するまで回す。
+/// 戻り値は（画面ハッシュ、非ゼロバイト数、フレームバッファ）。
+/// `printed` はこのエンジン専用の UART 排出位置（複数エンジンで共有しないこと）。
+fn type_command_and_run(
+    engine: &mut Engine,
+    hash_before: u64,
+    log_file: &mut std::fs::File,
+    printed: &mut usize,
+) -> Result<(u64, u64, Vec<u8>), String> {
+    let cmd = "echo FB_ALIVE_$((6*7))\n";
+    for ch in cmd.chars() {
+        match key_for(ch) {
+            Some((code, shift)) => type_char(engine, code, shift),
+            None => return Err(format!("no key mapping for {ch:?}")),
+        }
+    }
+    let type_start = engine.machine.clock.now();
+    let mut slices_since_type = 0u64;
+    loop {
+        match engine.run_slice(SLICE) {
+            Ok(o) => {
+                if o == SliceOutcome::Halted {
+                    break;
+                }
+            }
+            Err(e) => return Err(format!("{e:?}")),
+        }
+        slices_since_type += 1;
+        let elapsed = engine.machine.clock.now() - type_start;
+        if elapsed >= TYPE_BUDGET {
+            break;
+        }
+        if slices_since_type % 20 == 0 && elapsed >= 40_000_000 {
+            let (_, _, h, _) = fb_stats(engine);
+            if h != hash_before {
+                let _ = run_until(engine, 20_000_000, &|_| false, log_file, printed);
+                break;
+            }
+        }
+    }
+    if engine.output.len() > *printed {
+        let new = &engine.output[*printed..];
+        print!("{}", String::from_utf8_lossy(new));
+        let _ = std::io::stdout().flush();
+        let _ = log_file.write_all(new);
+        *printed = engine.output.len();
+    }
+    let (nz, _, hash, fb) = fb_stats(engine);
+    Ok((hash, nz, fb))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let fixtures = format!("{}/../fixtures", env!("CARGO_MANIFEST_DIR"));
@@ -169,10 +224,15 @@ fn main() -> ExitCode {
     let initrd = std::fs::read(arg_path("--initrd", "initramfs-p3.cpio.gz"))
         .expect("initramfs-p3 が必要です");
     assert_eq!(&image[56..60], b"ARMd", "Image magic mismatch");
+    // --snapshot-test: 画面準備後にスナップショットを保存し、ブランク起動した
+    // 別エンジンへ復元して、両方で同じコマンドを打って一致を検証する。
+    let snapshot_test = args.iter().any(|a| a == "--snapshot-test");
+    let snap_file = arg_path("--snapshot-file", "snapshot-test.bin");
 
     let (mut machine, mut core) = build_virt_machine_p3();
     prepare_linux_boot(&mut machine, &mut core, &image, &initrd, true).unwrap();
-    if std::env::var_os("GOMA_GFX_JIT").is_some() {
+    if snapshot_test || std::env::var_os("GOMA_GFX_JIT").is_some() {
+        // スナップショット検証はブラウザと同じ JIT 経路で行う。
         core.jit_enable(goma_core::cpu::arm64::jit::JitMode::Native);
     }
     let mut engine = Engine::new(machine, Box::new(core));
@@ -252,65 +312,30 @@ fn main() -> ExitCode {
     );
 
     // ---- フェーズ3: キーボードでコマンドを打つ ----
-    let cmd = "echo FB_ALIVE_$((6*7))\n";
-    for ch in cmd.chars() {
-        match key_for(ch) {
-            Some((code, shift)) => type_char(&mut engine, code, shift),
-            None => {
-                eprintln!("[gfx] no key mapping for {ch:?}");
-                return ExitCode::FAILURE;
-            }
-        }
+    if snapshot_test {
+        return snapshot_test_main(
+            &mut engine,
+            nz1,
+            distinct1,
+            hash1,
+            &image,
+            &initrd,
+            &snap_file,
+            &mut log_file,
+            &mut printed,
+        );
     }
-    eprintln!("[gfx] typed command via input log ({} chars)", cmd.len());
-    // 画面が変化し、かつ応答が描き切るまで少し回したら止める（全予算を
-    // 焼き切らない）。20スライスごとに画面ハッシュを確認する。
-    let type_start = engine.machine.clock.now();
-    let mut outcome = Ok(SliceOutcome::SliceExhausted);
-    let mut slices_since_type = 0u64;
-    loop {
-        match engine.run_slice(SLICE) {
-            Ok(o) => {
-                if o == SliceOutcome::Halted {
-                    outcome = Ok(o);
-                    break;
-                }
-            }
-            Err(e) => {
-                outcome = Err(format!("{e:?}"));
-                break;
-            }
+    let (hash2, nz2, fb2) = match type_command_and_run(&mut engine, hash1, &mut log_file, &mut printed) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[gfx] ERROR after typing: {e}");
+            eprintln!("[gfx] core state:\n{}", engine.dump_state());
+            return ExitCode::FAILURE;
         }
-        slices_since_type += 1;
-        let elapsed = engine.machine.clock.now() - type_start;
-        if elapsed >= TYPE_BUDGET {
-            break;
-        }
-        if slices_since_type % 20 == 0 && elapsed >= 40_000_000 {
-            let (_, _, h, _) = fb_stats(&engine);
-            if h != hash1 {
-                // 変化を検出。描画の残りを流すため 20M 命令だけ追加で回す。
-                let _ = run_until(
-                    &mut engine,
-                    20_000_000,
-                    &|_| false,
-                    &mut log_file,
-                    &mut printed,
-                );
-                break;
-            }
-        }
-    }
-    drain(&engine, &mut printed, &mut log_file);
-    if let Err(e) = &outcome {
-        eprintln!("[gfx] ERROR after typing: {e}");
-        eprintln!("[gfx] core state:\n{}", engine.dump_state());
-        return ExitCode::FAILURE;
-    }
-    let (nz2, distinct2, hash2, fb2) = fb_stats(&engine);
+    };
     save_ppm("fb_after.ppm", &fb2);
     eprintln!(
-        "[gfx] FB after typing: nonzero_bytes={nz2} distinct_pixels={distinct2} hash={hash2:#018x}"
+        "[gfx] FB after typing: nonzero_bytes={nz2} hash={hash2:#018x}"
     );
     eprintln!(
         "[gfx] FB changed by typing: {} (instructions total={})",
@@ -325,4 +350,126 @@ fn main() -> ExitCode {
     }
     eprintln!("[gfx] RESULT: verification incomplete (see stats above)");
     ExitCode::FAILURE
+}
+
+/// `--snapshot-test` の本体。画面準備済みのエンジンからスナップショットを
+/// 保存し、ブランク起動した別エンジンへ復元して、両方で同じコマンドを打ち、
+/// 画面と UART 出力が「保存直後の続き」と一致することを検証する。
+/// 成功条件： 復元直後の cycle・画面ハッシュが保存時と一致し、両エンジン
+/// とも打鍵で画面が変化し（非ゼロバイトが 300 超増加）、復元後 UART が
+/// 中断なし実行の同区間と一致し、両画面の相違バイトがカーソル点滅の
+/// 許容範囲（4096 バイト未満）であること。
+#[allow(clippy::too_many_arguments)]
+fn snapshot_test_main(
+    engine: &mut Engine,
+    nz1: u64,
+    distinct1: u64,
+    hash1: u64,
+    image: &[u8],
+    initrd: &[u8],
+    snap_file: &str,
+    log_file: &mut std::fs::File,
+    printed: &mut usize,
+) -> ExitCode {
+    // ---- 保存 ----
+    let snap_cycle = engine.machine.clock.now();
+    let snap_uart_len = engine.output.len();
+    let t_save = Instant::now();
+    let snap_bytes = engine.snapshot_bytes();
+    let save_secs = t_save.elapsed().as_secs_f64();
+    if let Err(e) = std::fs::write(snap_file, &snap_bytes) {
+        eprintln!("[snap] ERROR writing {snap_file}: {e}");
+        return ExitCode::FAILURE;
+    }
+    let snap = engine.snapshot();
+    let nonzero_pages = snap
+        .ram
+        .chunks_exact(4096)
+        .filter(|p| p.iter().any(|&b| b != 0))
+        .count();
+    let blob = encode_persist(&snap, boot_id(image, initrd));
+    eprintln!(
+        "[snap] saved cycle={snap_cycle} raw_bytes={} envelope_bytes={} nonzero_pages={} save_wall={save_secs:.2}s fb_hash={hash1:#018x} fb_nonzero={nz1}",
+        snap_bytes.len(),
+        blob.len(),
+        nonzero_pages,
+    );
+
+    // ---- 復元（ブランク起動＝カーネル／initramfs を載せない） ----
+    let (mut machine2, mut core2) = build_virt_machine_p3();
+    core2.jit_enable(JitMode::Native);
+    if let Err(e) = core2.reset(RAM_BASE) {
+        eprintln!("[snap] ERROR blank reset: {e:?}");
+        return ExitCode::FAILURE;
+    }
+    let mut eng2 = Engine::new(machine2, Box::new(core2));
+    let t_restore = Instant::now();
+    if let Err(e) = eng2.restore_bytes(&snap_bytes) {
+        eprintln!("[snap] ERROR restore: {e:?}");
+        return ExitCode::FAILURE;
+    }
+    let restore_secs = t_restore.elapsed().as_secs_f64();
+    let (rnz, _, rhash, _) = fb_stats(&eng2);
+    eprintln!(
+        "[snap] restored cycle={} restore_wall={restore_secs:.3}s fb_hash={rhash:#018x} fb_nonzero={rnz} cycle_match={} fb_match={}",
+        eng2.machine.clock.now(),
+        eng2.machine.clock.now() == snap_cycle,
+        rhash == hash1,
+    );
+    if eng2.machine.clock.now() != snap_cycle || rhash != hash1 {
+        eprintln!("[snap] RESULT: restore state mismatch");
+        return ExitCode::FAILURE;
+    }
+
+    // ---- 両エンジンで同じコマンドを打つ ----
+    let mut printed2 = 0usize;
+    let (hash_c, nz_c, fb_c) = match type_command_and_run(engine, hash1, log_file, printed) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[snap] ERROR control typing: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (hash_r, nz_r, fb_r) = match type_command_and_run(&mut eng2, rhash, log_file, &mut printed2)
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[snap] ERROR restored typing: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    save_ppm("fb_after.ppm", &fb_c);
+    save_ppm("fb_restored.ppm", &fb_r);
+    let uart_control = engine.output[snap_uart_len..].to_vec();
+    let uart_restored = eng2.output.clone();
+    let fb_diff_bytes = fb_c
+        .iter()
+        .zip(fb_r.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "[snap] control: hash={hash_c:#018x} nz={nz_c} uart_post={} bytes",
+        uart_control.len()
+    );
+    eprintln!(
+        "[snap] restored: hash={hash_r:#018x} nz={nz_r} uart_post={} bytes",
+        uart_restored.len()
+    );
+    eprintln!("[snap] fb differing bytes between control and restored: {fb_diff_bytes}");
+    eprintln!("[snap] uart post-snapshot identical: {}", uart_control == uart_restored);
+    let ok = nz1 > 0
+        && distinct1 > 1
+        && hash_c != hash1
+        && hash_r != rhash
+        && nz_c > nz1 + 300
+        && nz_r > rnz + 300
+        && uart_control == uart_restored
+        && fb_diff_bytes < 4096;
+    if ok {
+        eprintln!("[snap] RESULT: snapshot save/restore/continue verified");
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("[snap] RESULT: verification incomplete (see stats above)");
+        ExitCode::FAILURE
+    }
 }

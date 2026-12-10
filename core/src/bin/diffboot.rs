@@ -19,8 +19,10 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(50_000_000);
     let fixtures = format!("{}/../fixtures", env!("CARGO_MANIFEST_DIR"));
-    let image = std::fs::read(format!("{fixtures}/Image-6.6.134-virt")).unwrap();
-    let initrd = std::fs::read(format!("{fixtures}/initramfs.cpio.gz")).unwrap();
+    // 現行ブート（snap-diff と同じ 6.6.142 / initramfs-p3）を対象にする。
+    // 旧フィクスチャ（6.6.134）では現行ブートの分岐を拾えないため。
+    let image = std::fs::read(format!("{fixtures}/Image-6.6.142-virt")).unwrap();
+    let initrd = std::fs::read(format!("{fixtures}/initramfs-p3.cpio.gz")).unwrap();
     let (mut machine, mut core) = build_virt_machine();
     prepare_linux_boot(&mut machine, &mut core, &image, &initrd, false).unwrap();
     if jit {

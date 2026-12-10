@@ -116,3 +116,231 @@ impl Snapshot {
         Ok(())
     }
 }
+
+// ---------- スナップショットの機械可読シリアライズ（§4.1 / §4.4） ----------
+//
+// 永続化（§7）の正本形式。ホストはこのバイト列を不透明なものとして扱い、
+// 永続化用の外装（識別子ヘッダと圧縮）は persist.rs が担う。
+//
+// 形式（すべてリトルエンディアン）：
+//   magic "GSNP" / format_version u32 / cycle u64
+//   cpu_state: u32 長 + バイト列
+//   ram: u64 総長 + u32 ページサイズ + ページ存在ビットマップ
+//        + 非ゼロページの内容（ページ順、末尾ページは残り長だけ）
+//   device_states: u32 個数 +（u32 長 + バイト列）*
+//   irq_lines: u32 長 + バイト列
+//   input_log: u32 イベント数 + u32 配送カーソル + イベント*
+//     イベント: u64 at_cycle + u8 種別（0=UartRx: u8 バイト、
+//               1=Key: u32 コード + u8 pressed、2=Pointer: i32 x + i32 y + u8 buttons）
+//
+// RAM をページ単位の疎な表現にするのは保存量の都合であり、復元結果は
+// 全内容とバイト単位で一致する（§4.4 の意味論は不変）。
+
+const SNAPSHOT_MAGIC: &[u8; 4] = b"GSNP";
+const SNAPSHOT_PAGE_SIZE: usize = 4096;
+/// 復元時に確保を許可する RAM 総長の上限（現行マシンは 512MB。
+/// 壊れた入力で巨大な確保をしないための防衛線）。
+const SNAPSHOT_MAX_RAM: u64 = 2 * 1024 * 1024 * 1024;
+
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+fn put_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    put_u32(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+struct ByteReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ByteReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        ByteReader { data, pos: 0 }
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        if n > self.data.len() - self.pos.min(self.data.len()) {
+            return Err(GomaError::Fault("スナップショットのバイト列が短い".into()));
+        }
+        let s = &self.data[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn bytes(&mut self) -> Result<&'a [u8]> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
+    fn is_done(&self) -> bool {
+        self.pos == self.data.len()
+    }
+}
+
+impl Snapshot {
+    /// 機械可読形式へ書き出す（§4.1）。副作用なし。
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(SNAPSHOT_MAGIC);
+        put_u32(&mut out, self.format_version);
+        put_u64(&mut out, self.cycle);
+        put_bytes(&mut out, &self.cpu_state);
+        // RAM（ページ単位の疎な表現）
+        let total = self.ram.len();
+        let pages = total.div_ceil(SNAPSHOT_PAGE_SIZE);
+        put_u64(&mut out, total as u64);
+        put_u32(&mut out, SNAPSHOT_PAGE_SIZE as u32);
+        let mut bitmap = vec![0u8; pages.div_ceil(8)];
+        for i in 0..pages {
+            let start = i * SNAPSHOT_PAGE_SIZE;
+            let end = (start + SNAPSHOT_PAGE_SIZE).min(total);
+            if self.ram[start..end].iter().any(|&b| b != 0) {
+                bitmap[i / 8] |= 1 << (i % 8);
+            }
+        }
+        out.extend_from_slice(&bitmap);
+        for i in 0..pages {
+            if bitmap[i / 8] >> (i % 8) & 1 == 1 {
+                let start = i * SNAPSHOT_PAGE_SIZE;
+                let end = (start + SNAPSHOT_PAGE_SIZE).min(total);
+                out.extend_from_slice(&self.ram[start..end]);
+            }
+        }
+        // デバイス状態
+        put_u32(&mut out, self.device_states.len() as u32);
+        for d in &self.device_states {
+            put_bytes(&mut out, d);
+        }
+        put_bytes(&mut out, &self.irq_lines);
+        // 入力ログ（記録とカーソルの両方、§4.3）
+        put_u32(&mut out, self.input_log.events.len() as u32);
+        put_u32(&mut out, self.input_log.delivered as u32);
+        for ev in &self.input_log.events {
+            put_u64(&mut out, ev.at_cycle);
+            match ev.kind {
+                InputEventKind::UartRx(b) => {
+                    out.push(0);
+                    out.push(b);
+                }
+                InputEventKind::Key { code, pressed } => {
+                    out.push(1);
+                    put_u32(&mut out, code);
+                    out.push(pressed as u8);
+                }
+                InputEventKind::Pointer { x, y, buttons } => {
+                    out.push(2);
+                    put_u32(&mut out, x as u32);
+                    put_u32(&mut out, y as u32);
+                    out.push(buttons);
+                }
+            }
+        }
+        out
+    }
+
+    /// 機械可読形式から復元する。形式タグ・バージョン・長さの不整合は
+    /// 黙って読み替えず、すべて明示的に失敗させる（§4.4 / §9）。
+    pub fn from_bytes(data: &[u8]) -> Result<Snapshot> {
+        let mut r = ByteReader::new(data);
+        if r.take(4)? != SNAPSHOT_MAGIC {
+            return Err(GomaError::Fault("スナップショットの形式タグ不一致".into()));
+        }
+        let format_version = r.u32()?;
+        if format_version != SNAPSHOT_FORMAT_VERSION {
+            return Err(GomaError::SnapshotVersionMismatch {
+                expected: SNAPSHOT_FORMAT_VERSION,
+                found: format_version,
+            });
+        }
+        let cycle = r.u64()?;
+        let cpu_state = r.bytes()?.to_vec();
+        // RAM
+        let total = r.u64()?;
+        if total > SNAPSHOT_MAX_RAM {
+            return Err(GomaError::Fault(format!(
+                "スナップショットの RAM 総長が上限を超過: {total}"
+            )));
+        }
+        let page_size = r.u32()? as usize;
+        if page_size != SNAPSHOT_PAGE_SIZE {
+            return Err(GomaError::Fault(format!(
+                "スナップショットのページサイズ不一致: {page_size}"
+            )));
+        }
+        let total = total as usize;
+        let pages = total.div_ceil(SNAPSHOT_PAGE_SIZE);
+        let bitmap = r.take(pages.div_ceil(8))?.to_vec();
+        let mut ram = vec![0u8; total];
+        for i in 0..pages {
+            if bitmap[i / 8] >> (i % 8) & 1 == 1 {
+                let start = i * SNAPSHOT_PAGE_SIZE;
+                let len = (total - start).min(SNAPSHOT_PAGE_SIZE);
+                let chunk = r.take(len)?;
+                ram[start..start + len].copy_from_slice(chunk);
+            }
+        }
+        // デバイス状態
+        let ndev = r.u32()? as usize;
+        let mut device_states = Vec::with_capacity(ndev.min(1024));
+        for _ in 0..ndev {
+            device_states.push(r.bytes()?.to_vec());
+        }
+        let irq_lines = r.bytes()?.to_vec();
+        // 入力ログ
+        let nev = r.u32()? as usize;
+        let delivered = r.u32()? as usize;
+        let mut events = Vec::with_capacity(nev.min(1 << 20));
+        for _ in 0..nev {
+            let at_cycle = r.u64()?;
+            let kind = match r.u8()? {
+                0 => InputEventKind::UartRx(r.u8()?),
+                1 => InputEventKind::Key {
+                    code: r.u32()?,
+                    pressed: r.u8()? != 0,
+                },
+                2 => InputEventKind::Pointer {
+                    x: r.u32()? as i32,
+                    y: r.u32()? as i32,
+                    buttons: r.u8()?,
+                },
+                t => {
+                    return Err(GomaError::Fault(format!(
+                        "入力イベントの種別タグが不正: {t}"
+                    )))
+                }
+            };
+            events.push(InputEvent { at_cycle, kind });
+        }
+        if delivered > events.len() {
+            return Err(GomaError::Fault(
+                "入力ログの配送カーソルが記録数を超えている".into(),
+            ));
+        }
+        if !r.is_done() {
+            return Err(GomaError::Fault(
+                "スナップショットの末尾に余分なバイトがある".into(),
+            ));
+        }
+        Ok(Snapshot {
+            format_version,
+            cycle,
+            cpu_state,
+            ram,
+            device_states,
+            irq_lines,
+            input_log: InputLog { events, delivered },
+        })
+    }
+}
+

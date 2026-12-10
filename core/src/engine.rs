@@ -123,6 +123,33 @@ impl Engine {
         Ok(())
     }
 
+    /// 全状態を永続化用の正本バイト列へ変換する（設計書 §4.4 / §7）。
+    /// 形式は `Snapshot::to_bytes`（"GSNP"、RAM はゼロページ省略）。
+    /// 永続化エンベロープ（識別子ヘッダ＋圧縮）は `persist` モジュールが
+    /// 担い、エンジン層はここでは行わない。実行命令数累計は仮想時計
+    /// （cycle）と一致するため、別途の保存は不要である。
+    pub fn snapshot_bytes(&mut self) -> Vec<u8> {
+        self.snapshot().to_bytes()
+    }
+
+    /// スナップショット構造体から全状態を復元する（巻き戻しの本体）。
+    /// 復元後は実行命令数累計も保存時の仮想時計（cycle）に戻る。
+    /// ホスト側の蓄積出力（UART ログ）はエンジン状態ではなくホスト側の
+    /// 記録のため、ここでは空に戻る。ホストが表示の連続性を保ちたい
+    /// 場合は、別途保存した UART ログをホスト側で再表示すること。
+    pub fn restore_snapshot(&mut self, snap: &Snapshot) -> Result<()> {
+        self.restore(snap)?;
+        self.total_executed = snap.cycle;
+        self.output.clear();
+        Ok(())
+    }
+
+    /// 正本バイト列スナップショットから全状態を復元する。
+    pub fn restore_bytes(&mut self, data: &[u8]) -> Result<()> {
+        let snap = Snapshot::from_bytes(data)?;
+        self.restore_snapshot(&snap)
+    }
+
     /// 全状態の人間可読ダンプ（設計書 §4.1）。観測は副作用なし。
     pub fn dump_state(&self) -> String {
         let mut out = self.machine.dump_state();

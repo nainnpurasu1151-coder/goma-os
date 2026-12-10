@@ -82,6 +82,20 @@ fn content_hash(bytes: &[u8]) -> u64 {
     h
 }
 
+/// 形成時の命令ワード列のハッシュ（FNV-1a 64。第5段）。
+/// content_hash と同じ定数・同じ手順で、ワード列を LE バイト列として
+/// 混ぜる。要再検証の照合で「現在のコードバイト」と比べるための指紋。
+fn code_hash(words: &[u32]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &w in words {
+        for b in w.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
 /// TLBI（op1=0, CRn=8）の精密無効化の分類（ARM ARM のエンコーディング表）。
 /// IS形（CRm=3）と非IS形（CRm=7）は、単一コア・共有ドメインなしの
 /// 本モデルでは意味論が同じため同一に扱う。
@@ -120,6 +134,12 @@ fn tlbi_va_page(operand: u64) -> u64 {
     } else {
         p
     }
+}
+
+/// TLBI ASIDE1 のオペランドから ASID を取り出す（ARM ARM： ASID は
+/// Xt の bits[63:48]。8bit ASID 時は bits[55:48] が ASID で上位は 0）。
+fn tlbi_asid(operand: u64) -> u16 {
+    (operand >> 48) as u16
 }
 
 // 終了コード
@@ -186,6 +206,27 @@ pub struct JitStats {
     pub tlbi_precise_events: u64,
     /// 精密無効化で実際に落としたブロック数（第3段）
     pub tlbi_precise_dropped: u64,
+    // ---- 第5段の実測用内訳（観測のみ、意味論に影響しない） ----
+    /// ASIDE1 で「要再検証」の印を付けたブロック数（延べ）
+    pub reval_marked: u64,
+    /// 要再検証ブロックの照合を実行した回数
+    pub reval_checked: u64,
+    /// 照合で不一致／照合不能により落としたブロック数
+    pub reval_mismatch: u64,
+    // ---- 第6段の実測用内訳（観測のみ、意味論に影響しない） ----
+    /// decline理由： タイマ満期をまたぐため JIT 実行を辞退した回数
+    /// （辞退した分はインタプリタが実行し、割り込み配送点が両モードで
+    /// 一致する。辞退そのものはカバレッジを下げるが、満期をまたぐ
+    /// ブロックは全体のごく一部であるはずで、実測で確認する）
+    pub decline_timer: u64,
+    /// decline理由： GICに保留中の割り込みがあるがDAIFでマスクされて
+    /// いるため JIT 実行を辞退した回数（第6段の続き。ブロック内に
+    /// `msr daifclr` が含まれていると、インタプリタではその直後で
+    /// 割り込みが取られるのに対し、JITではブロック末尾まで遅れる。
+    /// 復元直後はキャッシュが冷えていてインタプリタ実行になるため、
+    /// 配送点がずれて分岐する。保留が解けるか取られるまでの短い
+    /// 窓だけ辞退するため、定常時のコストは小さいはずで実測で確認する）
+    pub decline_irq_masked: u64,
 }
 
 impl Default for JitStats {
@@ -216,6 +257,11 @@ impl Default for JitStats {
             tlbi_hist: [0; 128],
             tlbi_precise_events: 0,
             tlbi_precise_dropped: 0,
+            reval_marked: 0,
+            reval_checked: 0,
+            reval_mismatch: 0,
+            decline_timer: 0,
+            decline_irq_masked: 0,
         }
     }
 }
@@ -233,6 +279,13 @@ pub struct JitBlock {
     pub ops: Vec<WasmOp>,
     /// ローカル総数（引数＋宣言）
     pub n_locals: u32,
+    /// 形成時にフェッチした命令ワード列の FNV-1a 64（第5段）。
+    /// ASIDE1 の「要再検証」照合で使う：現在のメモリから読み直した
+    /// ワード列のハッシュと比べ、一致すれば同じコードが残っている
+    /// ことが分かる。wasm バイト列の内容ハッシュとは別で、こちらは
+    /// 生成前の生コードバイトの指紋である。内容キャッシュで同じ Rc を
+    /// 別キーに載せた場合も、同じ内容＝同じハッシュなので正しい。
+    pub code_hash: u64,
     /// Host モードでホスト側コンパイルが完了したか。
     /// Cell にするのは、内容キャッシュ（modules）が同じ Rc を保持する
     /// ため Rc::get_mut では二度と書けなくなるから（第3段の実バグ：
@@ -250,6 +303,14 @@ pub struct JitBlock {
 /// TLB の全消去と同じ保証水準）。EL を含めるのは、フェッチ権限が EL で
 /// 異なるため（ブロックはフェッチ検査を迂回するので、形成時と異なる
 /// EL で実行しない）。
+/// ASID はキーに含めない（第4段改訂）。第4段の初版はキーの第5要素に
+/// ASID を持たせたが、A/B 実測で Host モードのカバレッジが 86.6%→
+/// 72.8% に悪化した（declined 105.9M→204.7M、not_leader 支配的）。
+/// 原因はカーネル等の共有コードまで ASID ごとに分割されたことで、
+/// チェーン照会が ASID 切替のたびに外れるため。ASID の記録は
+/// JitState::asid_of（形成時台帳）に置き、ASIDE1 は台帳で落とす。
+/// キーが第3段と同一のため、ディスパッチ／チェーンの挙動は第3段と
+/// 変わらない。
 pub type BlockKey = (u64, u64, u64, u64);
 
 /// 保持するブロック数の上限。超えたら派生状態として全消去してよい。
@@ -295,8 +356,33 @@ pub struct JitState {
     /// できる。バイト列は開始PCを含む絶対アドレスを埋め込むため、一致は
     /// 「同じPC・同じ命令列・同じ意味論」を意味する（第3段）。
     pub modules: FastMap<u64, Rc<JitBlock>>,
+    /// 形成時ASIDの台帳（第4段改訂）： ブロックキー → そのブロックの
+    /// 開始ページの形成時 ASID。開始ページの変換が global（または
+    /// MMU無効）のブロックは載せない（ASIDE1 の対象外。ARM ARM：
+    /// ASIDE1 はその ASID の非 global エントリだけを無効化する）。
+    /// キーには ASID を含めないため、台帳は形成時にだけ書き、落とす
+    /// 側は台帳を見て落とす。台帳に無いキーは落とさない（global 扱い）。
+    /// 台帳の整合性は blocks と連動させる： blocks からキーを落とす
+    /// 側は同じキーを台帳からも落とす。台帳に残った古いキーは無害
+    /// （jit_mark_asid_revalidate は blocks 側を走査するため読まれない）が、
+    /// 肥大化を避けるため落とす側で消す。
+    pub asid_of: FastMap<BlockKey, u16>,
+    /// 要再検証ブロックのキー集合（第5段）。ASIDE1 で印を付けられた
+    /// ブロックはここに入り、次回ディスパッチ時に現在のコードバイト
+    /// と照合してから実行する（一致すればそのまま実行し印を外す、
+    /// 不一致なら落としてインタプリタに任せる）。派生状態であり、
+    /// スナップショット対象外。blocks からキーを落とす側は同じキー
+    /// をここからも落とす。エポック前進で到達不能になった古いキー
+    /// は jit_bump_epoch で刈る。
+    pub revalidate: HashSet<BlockKey, FastBuildHasher>,
     /// Host モードでコンパイル待ちのブロックID
     pub pending: VecDeque<u32>,
+    /// Host モードの連結基点（第6段）： 直近の host_invoke 開始時の
+    /// (cycles, budget)。glue の連結中はコア側 cycles が未更新の
+    /// ため、`jit_chain_lookup` はここから現在 cycles を復元する
+    /// （実行済み = 開始時 budget - 照会時 budget）。
+    /// invoke の外では読まれない。無効化・再生成で消える派生状態。
+    pub chain_base: Option<(u64, u64)>,
     pub next_id: u32,
     /// 変換エポック（TLBI／変換系レジスタ書き込みで進む）
     pub epoch: u64,
@@ -316,7 +402,10 @@ impl JitState {
             formed_pcs: HashSet::with_hasher(FastBuildHasher::default()),
             formed_contents: HashSet::with_hasher(FastBuildHasher::default()),
             modules: FastMap::default(),
+            asid_of: FastMap::default(),
+            revalidate: HashSet::with_hasher(FastBuildHasher::default()),
             pending: VecDeque::new(),
+            chain_base: None,
             next_id: 1,
             epoch: 0,
             scratch: None,
@@ -2922,11 +3011,21 @@ fn system_form(word: u32) -> Option<SysForm> {
     let op2 = (w >> 5) & 0x7;
     let rt = w & 0x1F;
     if l {
-        // MRS。サイクル由来のカウンタ（CNTPCT/CNTVCT）は、ブロック内
-        // ではコアの cycles がブロック開始時点の値のままになるため
-        // 対象外にする（読み値の陳腐化を避ける）。
+        // MRS。サイクル由来のカウンタは、ブロック内ではコアの cycles が
+        // ブロック開始時点の値のままになるため対象外にする（読み値の
+        // 陳腐化を避ける）。CNTPCT/CNTVCT だけでなく、同じ cycles から
+        // 導かれる TVAL（CVAL−now）、CTL の ISTATUS ビット、PMCCNTR
+        //（cycles そのもの）も時間依存のため対象外にする。
         let key = (op0, op1, crn, crm, op2);
-        if key == (3, 3, 14, 0, 1) || key == (3, 3, 14, 0, 2) {
+        if key == (3, 3, 14, 0, 1) // CNTPCT_EL0
+            || key == (3, 3, 14, 0, 2) // CNTVCT_EL0
+            || key == (3, 3, 14, 2, 0) // CNTP_TVAL_EL0
+            || key == (3, 3, 14, 2, 1) // CNTP_CTL_EL0（ISTATUS）
+            || key == (3, 3, 14, 3, 0) // CNTV_TVAL_EL0
+            || key == (3, 3, 14, 3, 1) // CNTV_CTL_EL0（ISTATUS）
+            || key == (3, 3, 9, 13, 0)
+        // PMCCNTR_EL0
+        {
             return None;
         }
         return Some(SysForm::Mrs { key, rt });
@@ -2956,12 +3055,26 @@ fn system_form(word: u32) -> Option<SysForm> {
         return None;
     }
     if op0 == 1 {
-        // SYS。キャッシュ保守（DC/IC）はキャッシュ無しモデルでは
-        // インタプリタ側も no-op（DC ZVA のみ実書き込み）。AT（crm=8）と
-        // TLBI（crn=8）は対象外。
+        // SYS。DC はキャッシュ無しモデルでは no-op（DC ZVA のみ実書き込み）。
+        // IC（crn=7, crm=5）は no-op ではない： IVAU は「このVAの命令が
+        // 変わった可能性」の合図で、インタプリタ側は該当ページのブロックを
+        // 落とす（decode.rs の exec_sys）。JIT ブロック内で no-op 化すると、
+        // ジャンプラベルのパッチ（fixmap 別名 VA 経由のストアは
+        // jit_note_store の VA ページ判定もすり抜ける）の無効化が失われ、
+        // パッチ前の古いブロックが実行され続ける（2026-12-09 の実ブート
+        // 分岐の真因。回帰テスト jit_stage6_ic_ivau_invalidates_block）。
+        // 実ブートの `ic ivau` は op1=3（0xd50b7523）である。op1=0 前提の
+        // 旧判定では Nop 化され、無効化が完全に失われていた。IC は
+        // op1 によらず対象外とし、インタプリタに任せる。AT（crm=8）と
+        // TLBI（crn=8）も対象外。
         if crn == 7 {
             if op1 == 3 && crm == 4 {
                 return Some(SysForm::DcZva { rt });
+            }
+            // IC： crm=5 は IVAU（op1=3）／IALLU（op1=0）、
+            // crm=1 は IALLUIS（op1=0）。
+            if crm == 5 || (op1 == 0 && crm == 1) {
+                return None; // IC IVAU / IALLU / IALLUIS： Stop
             }
             if op1 == 3 || (op1 == 0 && crm != 8) {
                 return Some(SysForm::Nop);
@@ -3019,6 +3132,11 @@ impl Arm64Core {
             tlbi_hist: j.stats.tlbi_hist,
             tlbi_precise_events: j.stats.tlbi_precise_events,
             tlbi_precise_dropped: j.stats.tlbi_precise_dropped,
+            reval_marked: j.stats.reval_marked,
+            reval_checked: j.stats.reval_checked,
+            reval_mismatch: j.stats.reval_mismatch,
+            decline_timer: j.stats.decline_timer,
+            decline_irq_masked: j.stats.decline_irq_masked,
         })
     }
 
@@ -3035,6 +3153,9 @@ impl Arm64Core {
             j.never.clear();
             j.code_pages.clear();
             j.pending.clear();
+            j.chain_base = None;
+            j.asid_of.clear();
+            j.revalidate.clear();
         }
     }
 
@@ -3047,10 +3168,17 @@ impl Arm64Core {
             j.epoch += 1;
             j.stats.inv_all += 1;
             j.stats.epoch_bumps += 1;
+            // 旧エポックの要再検証キーも到達不能になるため刈る
+            // （キーの第3要素がエポック。現エポックのものだけ残す）。
+            // 第5段： 刈らないと ASIDE1 のたびに古いキーが溜まる。
+            let epoch = j.epoch;
+            j.revalidate.retain(|k| k.2 == epoch);
             if j.blocks.len() > BLOCK_CAP {
                 j.blocks.clear();
                 j.code_pages.clear();
                 j.pending.clear();
+                j.asid_of.clear();
+                j.revalidate.clear();
             }
         }
     }
@@ -3066,16 +3194,47 @@ impl Arm64Core {
         }
     }
 
-    /// TLBI への JIT 側の応答（第3段： 精密無効化）。
+    /// TLBI への JIT 側の応答（第3段： 精密無効化。第4段： ASIDE1 も精密化）。
     ///
     /// 従来は全変種でエポックを進めていたため、VA単位の TLBI 1回で
     /// 生存中の全ブロックが到達不能になり、作業セット全体の再形成が
     /// 走っていた。実測（200M命令）では TLBI 631件中 625件が
-    /// VAALE1IS（VA単位）で、ASIDE1 は 0件だった。そこで：
+    /// VAALE1IS（VA単位）で、ASIDE1 は 0件だった。そこで第3段では：
     /// - VA単位（VAE1/VALE1/VAAE1/VAALE1）： 該当ページのブロックだけ落とす
-    /// - 全体（VMALLE1/ALLE1/VMALLS12E1）と ASIDE1・分類不能： 従来どおり
-    ///   エポック前進（ASIDE1 は実測0件のため、形成時ASIDの台帳を持たず
-    ///   安全側に倒す。実測で出現したら精密化を再検討する）
+    /// - 全体（VMALLE1/ALLE1/VMALLS12E1）と分類不能： 従来どおり
+    ///   エポック前進
+    /// - ASIDE1： 当時は実測0件のため、形成時ASIDの台帳を持たず
+    ///   安全側に倒してエポック前進としていた
+    ///
+    /// 第4段で ASIDE1 を精密化した根拠： 全起動の実測（500M命令）で
+    /// ASIDE1IS が 279件あり、epoch_bumps 292 の主因になっていた。
+    /// 形成時に記録した ASID（台帳 asid_of）がオペランドの ASID と
+    /// 一致するブロックだけを落とし、それ以外は残す。開始ページの変換
+    /// が global のブロックは台帳に載らないため、ASIDE1 では落ちない
+    /// （ARM ARM： ASIDE1 はその ASID の非 global エントリだけを
+    /// 無効化する。Linux のカーネル写像は global である）。
+    ///
+    /// 第4段の初版は ASID をブロックキーの第5要素に持たせたが、A/B
+    /// 実測で Host モードのカバレッジが 86.6%→72.8% に悪化した
+    /// （declined 105.9M→204.7M、not_leader 支配的）。共有コードまで
+    /// ASID ごとに分割され、チェーン照会が ASID 切替のたびに外れた
+    /// ためである。改訂版ではキーを第3段の4要素に戻し、ASID は台帳に
+    /// 置くことで、ディスパッチ／チェーンの挙動を第3段と同一に保つ。
+    ///
+    /// 第5段で ASIDE1 の落とし方を「落下」から「要再検証の印付け」
+    /// に変えた（jit_mark_asid_revalidate）。切り分け実測（第4段）
+    /// で、ASIDE1 を無視するとカバレッジが 80.5%→86.7% に完全復帰
+    /// した一方、無視は陳腐化の理論上の穴（同じ BADDR＋同じ ASID の
+    /// まま別バイナリが載ると古いブロックが再利用されうる）があるため
+    /// 本番化できない。そこで落とす代わりに印だけ付け、次回ディスパッ
+    /// チ時に現在のコードバイトと照合する（JitBlock::code_hash）。
+    /// 一致すればそのまま実行（チェーン維持・カバレッジ維持）、
+    /// 不一致なら落として再形成する。execve 後の別バイナリは照合で
+    /// 弾かれるため安全で、同一内容の再実行では落下コストが消える。
+    /// 照合は「現在のメモリから読んだバイト列」との比較であり、
+    /// キャッシュ側の記憶ではない（第3段の内容キャッシュと同じ
+    /// 健全性根拠）。VA 単位 TLBI・コードページへのストア・全体 TLBI
+    /// （エポック）は従来どおり落下／到達不能化する。
     ///
     /// インタプリタ TLB の flush_tlb は従来どおり全変種で実行される
     /// （decode.rs 側）。ここで変えるのは JIT の派生状態の落とし方だけ。
@@ -3088,8 +3247,61 @@ impl Arm64Core {
                 let page = tlbi_va_page(operand);
                 self.jit_drop_page(page);
             }
-            TlbiScope::All | TlbiScope::Asid | TlbiScope::Unknown => self.jit_bump_epoch(),
+            TlbiScope::Asid => {
+                let asid = tlbi_asid(operand);
+                self.jit_mark_asid_revalidate(asid);
+            }
+            TlbiScope::All | TlbiScope::Unknown => self.jit_bump_epoch(),
         }
+    }
+
+    /// 指定 ASID で形成されたブロックに「要再検証」の印を付ける
+    /// （TLBI ASIDE1 系。第5段）。
+    /// 第4段までは該当ブロックを落としていたが、execve は同じ mm
+    /// （同じ BADDR＋同じ ASID）のまま全写像を張り替えるため、落下→
+    /// チェーン切断→not_leader 増→再形成ラグでカバレッジが約6ポイ
+    /// ント失われていた（第4段の切り分けで確定）。再形成の内容は
+    /// 99.9% 以上が同一で、落下はほぼ純粋な無駄だった。
+    /// 判定は形成時台帳 asid_of で行う（ブロックキーには ASID を含め
+    /// ない）。台帳に無いブロック（開始ページが global、または MMU無効
+    /// 時に形成）は印を付けない。印を付けられたブロックは、次回ディ
+    /// スパッチ時に jit_revalidate_block で現在のコードバイトと照合
+    /// してから実行する（jit_dispatch_one）。Host 側の連結照会
+    /// （jit_chain_lookup）は印付きブロックを返さないため、未検証の
+    /// まま連結経由で実行されることもない。
+    /// 落下と違い blocks／asid_of／code_pages は触らないため、印付け
+    /// 自体は tlbi_precise_dropped には数えない。
+    pub fn jit_mark_asid_revalidate(&mut self, asid: u16) {
+        let Some(j) = &mut self.jit else { return };
+        let mut marked = 0u64;
+        for (k, _) in j.blocks.iter() {
+            if j.asid_of.get(k) == Some(&asid) {
+                if j.revalidate.insert(*k) {
+                    marked += 1;
+                }
+            }
+        }
+        if marked > 0 {
+            j.stats.reval_marked += marked;
+        }
+        j.stats.tlbi_precise_events += 1;
+    }
+
+    /// pending（Host コンパイル待ち）から、blocks にもう存在しない
+    /// id を取り除く。落下経路（jit_drop_page／jit_note_store／
+    /// 再検証不一致）はブロックを落とす際に必ずこれを呼ぶこと。
+    /// 呼ばないと、未コンパイルのまま落とされたブロックの id が
+    /// pending 先頭に残り、`jit_pending` が None を返し続けて
+    /// キュー全体が永久に詰まる（2026-12-10 measure-jit で発見：
+    /// IC IVAU の落下が引き金でカバレッジ 86.7%→47.7%）。
+    /// 同じ id のブロックが別キーで残っている場合は保持する
+    /// （内容キャッシュ再利用で同じ Rc が複数キーに載るため）。
+    fn jit_prune_pending(j: &mut JitState) {
+        if j.pending.is_empty() {
+            return;
+        }
+        let live: HashSet<u32> = j.blocks.values().map(|b| b.id).collect();
+        j.pending.retain(|id| live.contains(id));
     }
 
     /// 指定VAページ（ページ番号 = VA >> 12）に開始するブロックを全て
@@ -3102,14 +3314,27 @@ impl Arm64Core {
     pub fn jit_drop_page(&mut self, page: u64) {
         let Some(j) = &mut self.jit else { return };
         let before = j.blocks.len();
-        j.blocks.retain(|k, _| (k.0 >> 12) != page);
+        let mut dropped_keys: Vec<BlockKey> = Vec::new();
+        j.blocks.retain(|k, _| {
+            let drop = (k.0 >> 12) == page;
+            if drop {
+                dropped_keys.push(*k);
+            }
+            !drop
+        });
         let dropped = before - j.blocks.len();
         if dropped > 0 {
+            for k in &dropped_keys {
+                j.asid_of.remove(k);
+                // 第5段： 落としたキーの要再検証の印も消す。
+                j.revalidate.remove(k);
+            }
             if !j.blocks.keys().any(|k| (k.0 >> 12) == page) {
                 j.code_pages.remove(&page);
             }
             j.stats.invalidations += 1;
             j.stats.tlbi_precise_dropped += dropped as u64;
+            Self::jit_prune_pending(j);
         }
         j.stats.tlbi_precise_events += 1;
     }
@@ -3133,13 +3358,26 @@ impl Arm64Core {
             return;
         }
         let j = self.jit.as_mut().unwrap();
-        j.blocks.retain(|k, _| (k.0 >> 12) != page);
+        let mut dropped_keys: Vec<BlockKey> = Vec::new();
+        j.blocks.retain(|k, _| {
+            let drop = (k.0 >> 12) == page;
+            if drop {
+                dropped_keys.push(*k);
+            }
+            !drop
+        });
+        for k in &dropped_keys {
+            j.asid_of.remove(k);
+            // 第5段： 落としたキーの要再検証の印も消す。
+            j.revalidate.remove(k);
+        }
         if !j.blocks.keys().any(|k| (k.0 >> 12) == page) {
             j.code_pages.remove(&page);
         }
         j.never.retain(|pc| (pc >> 12) != page);
         j.stats.invalidations += 1;
         j.stats.inv_store += 1;
+        Self::jit_prune_pending(j);
     }
 
     // ---- ヘルパ（生成コードのインポート先。インタプリタの意味論と一致） ----
@@ -3307,6 +3545,10 @@ impl Arm64Core {
         let mut self_loop = false;
         let mut pc = start_pc;
         let mut word = first_word;
+        // 第5段： 形成時の命令ワード列（生コードバイトの指紋用）。
+        // Body／Branch として取り込んだワードだけを集める（Stop で
+        // 止まったワードやデコード不能のワードはブロック外のため含めない）。
+        let mut code_words: Vec<u32> = Vec::new();
         // 形成失敗の内訳サンプリング用（GOMA_JIT_FORMFAIL 有効時のみ使う）
         let mut stopper: Option<Decoded> = None;
         loop {
@@ -3320,6 +3562,7 @@ impl Arm64Core {
                     break;
                 }
                 Class::Branch => {
+                    code_words.push(word);
                     if let Some(tgt) = static_target(&d, pc) {
                         if tgt == start_pc && !insns.is_empty() {
                             self_loop = true;
@@ -3333,6 +3576,7 @@ impl Arm64Core {
                     break;
                 }
                 Class::Body => {
+                    code_words.push(word);
                     insns.push((pc, d));
                     if insns.len() >= MAX_BLOCK_INSNS {
                         break;
@@ -3399,17 +3643,39 @@ impl Arm64Core {
         // （バイト列が根拠であり、キャッシュ側の記憶が根拠ではない）。
         let hash = content_hash(&wasm);
         let key = self.jit_block_key(start_pc);
+        // 第5段： 形成時の生コードバイトの指紋。wasm はデコード結果の
+        // 純関数だが、無視されるビットが異なるだけの別ワード列でも
+        // 同じ wasm になりうるため、内容キャッシュの再利用条件にも
+        // code_hash の一致を加える（違うワード列のブロックを使い回して
+        // 照合の根拠を崩さないため）。
+        let code_hash = code_hash(&code_words);
+        // 形成時ASIDの台帳記録（第4段改訂）： 開始ページの変換が global
+        // なら台帳に載せない（ASIDE1 の対象外）。非 global なら現在の
+        // ASID を載せる。キーには ASID を含めないため、この値は形成時の
+        // 文脈だけを表す。再利用パス・新規パスの両方で同じキーに載せる。
+        let form_asid = self.jit_form_asid(start_pc);
         let cached = self
             .jit
             .as_ref()
             .unwrap()
             .modules
             .get(&hash)
-            .filter(|b| b.start_pc == start_pc && b.wasm == wasm)
+            .filter(|b| b.start_pc == start_pc && b.wasm == wasm && b.code_hash == code_hash)
             .cloned();
         if let Some(block) = cached {
             let j = self.jit.as_mut().unwrap();
             j.blocks.insert(key, Rc::clone(&block));
+            // 第5段： 形成は現在のバイト列から行うため、このキーの古い
+            // 要再検証の印が残っていれば外す（再形成＝照合済みと等価）。
+            j.revalidate.remove(&key);
+            match form_asid {
+                Some(a) => {
+                    j.asid_of.insert(key, a);
+                }
+                None => {
+                    j.asid_of.remove(&key);
+                }
+            }
             j.code_pages.insert(start_pc >> 12);
             if j.mode == JitMode::Host
                 && !block.host_ready.get()
@@ -3458,8 +3724,20 @@ impl Arm64Core {
             ops,
             n_locals,
             host_ready: std::cell::Cell::new(false),
+            code_hash,
         });
         j.blocks.insert(key, Rc::clone(&block));
+        // 第5段： 再利用パスと同じく、形成したキーの古い要再検証の印を外す。
+        j.revalidate.remove(&key);
+        // 形成時ASIDの台帳記録（第4段改訂。再利用パスと同じ）。
+        match form_asid {
+            Some(a) => {
+                j.asid_of.insert(key, a);
+            }
+            None => {
+                j.asid_of.remove(&key);
+            }
+        }
         // 内容キャッシュへ登録（上限超過時は派生状態として全消去してよい）
         if j.modules.len() >= MODULE_CAP {
             j.modules.clear();
@@ -3482,20 +3760,67 @@ impl Arm64Core {
 
     // ---- ディスパッチ ----
 
+    /// 要再検証ブロックの照合（第5段）：現在のメモリからブロックの
+    /// 命令ワード列を読み直し、形成時の code_hash と比べる。
+    /// 戻り値は (照合できたか, 一致したか)。照合できない場合
+    /// （変換不能・読み失敗）は (false, false) とし、呼び出し側は
+    /// 落としてインタプリタに任せる（フェッチフォルトはインタプリタ
+    /// の step が正しく例外を取る）。
+    /// 読み方は形成時と同じ高速経路：開始PCを1回だけ変換し、得た
+    /// 物理ページから直接読む（ブロックは1ページ内に収まることが
+    /// 形成時に保証されている）。変換できない場合は静かなフェッチ
+    /// （fetch_quiet）に落とす。
+    fn jit_revalidate_block(
+        &mut self,
+        bus: &mut AddressSpace,
+        block: &JitBlock,
+    ) -> (bool, bool) {
+        let start = block.start_pc;
+        let n = block.len as usize;
+        let page_pa: Option<u64> = self
+            .translate(bus, start, super::mmu::Perm::Exec, false)
+            .ok()
+            .map(|pa| pa & !0xFFF);
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for i in 0..n {
+            let va = start + (i as u64) * 4;
+            let w = match page_pa {
+                Some(base) => bus
+                    .read(base + (va & 0xFFF), 4)
+                    .ok()
+                    .map(|v| v as u32),
+                None => self.fetch_quiet(bus, va),
+            };
+            let Some(w) = w else {
+                return (false, false);
+            };
+            for b in w.to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        (true, h == block.code_hash)
+    }
+
     /// 現在PCでブロック実行を試みる。run_slice のループから呼ばれる。
     /// 第2段では、ブロックが正常終了したら後続ブロックへ連結して実行
     /// し続け、ディスパッチ往復（割り込み検査・タイマ更新・状態の
     /// 汲み上げ）の回数を減らす。連結は CHAIN_MAX_INSNS までで、
     /// 割り込み配送点は従来どおりブロック境界のいずれかになる
     /// （配送点は決定的であり、意味論は保たれる）。
+    /// 第6段： 連結中は `self.cycles` が未更新のため、ディスパッチ
+    /// 開始時の cycles に連結済み実行数を足した予測時刻を各ブロックへ
+    /// 渡す。予測時刻が古いままだとタイマ満期ガードが満期を見逃し、
+    /// チェーンが満期を素通りしてしまう（第6段のテストで実測）。
     pub fn jit_dispatch(
         &mut self,
         bus: &mut AddressSpace,
         budget: u64,
     ) -> Result<JitDispatch> {
+        let base_cycles = self.cycles;
         let mut total: u64 = 0;
         loop {
-            match self.jit_dispatch_one(bus, budget - total)? {
+            match self.jit_dispatch_one(bus, budget - total, base_cycles + total)? {
                 JitDispatch::Ran(n) => {
                     total += n;
                     if total >= budget || total >= CHAIN_MAX_INSNS {
@@ -3527,10 +3852,13 @@ impl Arm64Core {
     }
 
     /// 1ブロック分のディスパッチ（形成判定を含む）。
+    /// `cycles_now` はこのブロック開始時の予測時刻（連結中は
+    /// `self.cycles` が未更新のため、呼び出し側が渡す。第6段）。
     fn jit_dispatch_one(
         &mut self,
         bus: &mut AddressSpace,
         budget: u64,
+        cycles_now: u64,
     ) -> Result<JitDispatch> {
         let pc = self.pc;
         let key = self.jit_block_key(pc);
@@ -3574,7 +3902,97 @@ impl Arm64Core {
                 }
             }
         };
-        self.jit_run_block(bus, &block, budget)
+        // 第5段： ASIDE1 で要再検証の印が付いたブロックは、実行前に
+        // 現在のコードバイトと照合する。一致すれば印を外してそのまま
+        // 実行（チェーン維持）。不一致／照合不能ならブロックを落とし、
+        // インタプリタに任せる（ホットなら次回ディスパッチで現在の
+        // バイト列から再形成される。never には入れない）。
+        if self.jit.as_ref().unwrap().revalidate.contains(&key) {
+            let (checked, matched) = self.jit_revalidate_block(bus, &block);
+            let j = self.jit.as_mut().unwrap();
+            j.stats.reval_checked += 1;
+            if checked && matched {
+                j.revalidate.remove(&key);
+            } else {
+                j.blocks.remove(&key);
+                j.asid_of.remove(&key);
+                j.revalidate.remove(&key);
+                if !j.blocks.keys().any(|k| (k.0 >> 12) == (key.0 >> 12)) {
+                    j.code_pages.remove(&(key.0 >> 12));
+                }
+                j.stats.reval_mismatch += 1;
+                j.stats.invalidations += 1;
+                Self::jit_prune_pending(j);
+                return Ok(JitDispatch::Declined);
+            }
+        }
+        // 第6段の残り穴： 満期ちょうどでチェーンが次ブロックへ進む場合。
+        // `cycles_to_next_timer_at` は満期済みを None（残り時間なし）と
+        // して返すため、満期をまたぐガードは満期ちょうどのディスパッチを
+        // 素通りする。チェーン中は GIC の PPI が更新されていないため、
+        // まず予測時刻（＝実行済みブロック長の合計から決まる正確な現在
+        // 時刻）でタイマ信号を更新し、配送可能な割り込みがあれば辞退して
+        // run_slice へ返す（そこで割り込みが満期ちょうどで取られる）。
+        // 配送可能でない場合（DAIFマスク・GIC無効等）は従来どおり実行
+        // するため、タイマが満期済みのまま放置される構成でも JIT が
+        // 止まることはない。
+        self.refresh_timer_ppi_at(cycles_now);
+        if self.deliverable_exception().is_some() {
+            let j = self.jit.as_mut().unwrap();
+            j.stats.declined += 1;
+            j.stats.decline_timer += 1;
+            return Ok(JitDispatch::Declined);
+        }
+        // 第6段： タイマ満期をまたぐブロックは実行しない／予算を絞る。
+        // ブロックは原子的に実行されるため、満期をまたいで実行すると
+        // 割り込みがブロック境界（最大1024命令の連結後）まで遅れ、
+        // インタプリタ（命令単位で満期ちょうどに取る）と配送点がずれる。
+        // これがスナップショット復元後の分岐（復元直後はキャッシュが冷え
+        // ていてインタプリタ実行になるため）の真因だった。
+        // 辞退すればインタプリタが満期の命令ちょうどで割り込みを取り、
+        // 両モードの配送点が一致する。満期ちょうどで終わるブロック
+        // （len == 残り）はまたがないので実行してよい。
+        // 自己ループブロックは生成コード内で予算いっぱいまで回るため、
+        // ブロック長だけではまたぎを判定できない： 残りが1周分に満た
+        // なければ辞退し、1周分以上あれば予算を残りに絞って実行する
+        // （生成コードは周単位で予算を見るため、残りをまたぐことはない）。
+        let mut run_budget = budget;
+        if let Some(d) = self.cycles_to_next_timer_at(cycles_now) {
+            if block.len as u64 > d {
+                // 残りより長いブロック／1周も回せない自己ループは辞退。
+                // （自己ループで d < len の場合、予算を絞っても0命令で
+                // 返るだけなので、辞退と等価。統計も decline_timer に寄せる）
+                let j = self.jit.as_mut().unwrap();
+                j.stats.declined += 1;
+                j.stats.decline_timer += 1;
+                return Ok(JitDispatch::Declined);
+            }
+            if block.self_loop {
+                run_budget = budget.min(d);
+            }
+        }
+        // 第6段（続き）： GICに保留中の割り込みがあるがDAIFでマスク
+        // されている場合も辞退する。ブロック内に `msr daifclr` が含まれ
+        // ていると、インタプリタではその直後で割り込みが取られるのに対し、
+        // JITではブロック末尾（連結中はさらに先）まで遅れる。復元直後は
+        // キャッシュが冷えていてインタプリタ実行になるため、配送点が
+        // ずれて分岐する。保留が解けるか取られるまでの短い窓だけ辞退する。
+        if self.irq_pending_but_masked() {
+            let j = self.jit.as_mut().unwrap();
+            j.stats.declined += 1;
+            j.stats.decline_irq_masked += 1;
+            return Ok(JitDispatch::Declined);
+        }
+        self.jit_run_block(bus, &block, run_budget, cycles_now)
+    }
+
+    /// GICに配送候補があるがDAIFでマスクされているか（第6段）。
+    /// 起床条件（WFIと同じ `wake_pending`）は満たすが、現状では配送
+    /// 可能でない場合に真。DAIF以外のマスク要因（GICの優先度・
+    /// グループ有効等）は `best_candidate` 側で既に織り込み済みのため、
+    /// ここで真になるのはDAIFによるマスクだけである。
+    fn irq_pending_but_masked(&self) -> bool {
+        self.wake_pending() && self.deliverable_exception().is_none()
     }
 
     fn jit_run_block(
@@ -3582,6 +4000,7 @@ impl Arm64Core {
         bus: &mut AddressSpace,
         block: &JitBlock,
         budget: u64,
+        cycles_now: u64,
     ) -> Result<JitDispatch> {
         let mode = self.jit.as_ref().unwrap().mode;
         if mode == JitMode::Host && !block.host_ready.get() {
@@ -3605,6 +4024,14 @@ impl Arm64Core {
             executed: 0,
             exit: EXIT_OK,
         };
+        if mode == JitMode::Host {
+            // 第6段： 連結基点を記録する。glue の連結中はコア側 cycles
+            // が進まないため、`jit_chain_lookup` はここから現在時刻を
+            // 復元してタイマ満期のまたぎを判定する。基点の cycles は
+            // この invoke 開始時の予測時刻（Rust 側の連結分を含む）。
+            let j = self.jit.as_mut().unwrap();
+            j.chain_base = Some((cycles_now, budget));
+        }
         match mode {
             JitMode::Native => self.exec_ops(bus, block, &mut io)?,
             JitMode::Host => self.host_invoke(block.id, &mut io)?,
@@ -3695,6 +4122,9 @@ impl Arm64Core {
                     .collect();
                 for k in keys {
                     j.blocks.remove(&k);
+                    j.asid_of.remove(&k);
+                    // 第5段： 落としたキーの要再検証の印も消す。
+                    j.revalidate.remove(&k);
                     j.never.insert(k.0);
                 }
             }
@@ -3705,20 +4135,74 @@ impl Arm64Core {
     /// ブロックがあれば、その ID を返す。形成はしない（形成は
     /// jit_dispatch の責務）。予算に収まらないブロックは対象外
     /// （自己ループは生成コード側で予算を見て抜けるため可）。
-    pub fn jit_chain_lookup(&self, pc: u64, budget: u64) -> Option<u32> {
-        let j = self.jit.as_ref()?;
-        if j.mode != JitMode::Host {
+    /// 第5段： 要再検証の印が付いたブロックは返さない。連結経由では
+    /// 照合が走らないため、未検証のまま Host 側で実行されるのを防ぐ。
+    /// 制御は Rust 側ディスパッチに戻り、そこで照合される。
+    /// 第6段： タイマ満期をまたぐブロックも返さない（連結経由では
+    /// Rust 側ディスパッチのガードが走らないため。制御は Rust 側に
+    /// 戻り、インタプリタが満期ちょうどで割り込みを取る）。
+    pub fn jit_chain_lookup(&mut self, pc: u64, budget: u64) -> Option<u32> {
+        // 借用を先に終える： 後のタイマ更新は &mut self が要るため、
+        // 必要な値だけをコピーして借用を切る。
+        let (chain_base, block_id, block_len, block_self_loop) = {
+            let j = self.jit.as_ref()?;
+            if j.mode != JitMode::Host {
+                return None;
+            }
+            let key = self.jit_block_key(pc);
+            if j.revalidate.contains(&key) {
+                return None;
+            }
+            let b = j.blocks.get(&key)?;
+            if !b.host_ready.get() || budget == 0 {
+                return None;
+            }
+            if !b.self_loop && b.len as u64 > budget {
+                return None;
+            }
+            (j.chain_base, b.id, b.len, b.self_loop)
+        };
+        // 第6段： Host 連結でもタイマ満期をまたぐブロックは返さない。
+        // invoke 中はコア側 cycles が未更新のため、チェーン基点から
+        // 現在時刻を復元する（実行済み = 開始時 budget - 照会時 budget）。
+        // 基点が無い場合（invoke 外からの照会）は現在の cycles を使う。
+        // 自己ループブロックは生成コード内で予算いっぱいまで回るため、
+        // 最大実行数はブロック長ではなく照会時の残り予算で見る。
+        let now = match chain_base {
+            Some((base_cycles, base_budget)) => {
+                base_cycles + base_budget.saturating_sub(budget)
+            }
+            None => self.cycles,
+        };
+        // 第6段の残り穴（Native 側と同じ）： 満期ちょうどの連結照会は
+        // `cycles_to_next_timer_at` が None を返すため素通りする。
+        // 予測時刻でタイマ信号を更新してから判定する。配送可能な
+        // 割り込みがあれば連結しない（制御は Rust 側に戻り、そこで
+        // 割り込みが取られる）。DAIFでマスクされている場合も連結
+        // しない（ブロック内の `msr daifclr` の直後ではなく連結末尾まで
+        // 配送が遅れてしまうため。制御は Rust 側に戻り、インタプリタが
+        // マスク解除直後で割り込みを取る）。
+        self.refresh_timer_ppi_at(now);
+        if self.deliverable_exception().is_some() {
             return None;
         }
-        let key = self.jit_block_key(pc);
-        let b = j.blocks.get(&key)?;
-        if !b.host_ready.get() || budget == 0 {
+        if self.irq_pending_but_masked() {
             return None;
         }
-        if !b.self_loop && b.len as u64 > budget {
-            return None;
+        if let Some(d) = self.cycles_to_next_timer_at(now) {
+            // 自己ループブロックは生成コード内で予算いっぱいまで回るが、
+            // 周単位でしか進まないため、最大実行数は floor(budget/len)*len。
+            // （予算そのものだと常に満期をまたぐと判定してしまう。）
+            let max_exec = if block_self_loop {
+                (budget / block_len as u64) * block_len as u64
+            } else {
+                block_len as u64
+            };
+            if max_exec > d {
+                return None;
+            }
         }
-        Some(b.id)
+        Some(block_id)
     }
 
     /// Host モードの呼び出し。本体は wasm32 専用（それ以外では到達しない：

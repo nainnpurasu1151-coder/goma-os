@@ -660,23 +660,47 @@ impl Arm64Core {
         enable && !imask && now >= cval
     }
 
-    /// タイマ状態からGICのPPIレベルを更新する。
-    pub fn refresh_timer_ppi(&mut self) {
-        let p = Self::timer_signal(self.sys.cntp_ctl, self.sys.cntp_cval, self.cntpct());
-        let v = Self::timer_signal(self.sys.cntv_ctl, self.sys.cntv_cval, self.cntvct());
+    /// タイマ状態からGICのPPIレベルを更新する。`cycles_now` を現在時刻と
+    /// する版。JITチェーン中は `self.cycles` が未更新のため、呼び出し側が
+    /// 予測時刻を渡す。予測時刻は実行済みブロック長の合計から決まる
+    /// 正確な現在時刻であり、投機ではない（第6段の残り穴の修正）。
+    pub fn refresh_timer_ppi_at(&mut self, cycles_now: u64) {
+        let p = Self::timer_signal(self.sys.cntp_ctl, self.sys.cntp_cval, cycles_now);
+        let v = Self::timer_signal(
+            self.sys.cntv_ctl,
+            self.sys.cntv_cval,
+            cycles_now.wrapping_sub(self.sys.cntvoff),
+        );
         let mut g = self.gic.borrow_mut();
         g.set_ppi_level(30, p);
         g.set_ppi_level(27, v);
     }
 
+    /// タイマ状態からGICのPPIレベルを更新する。
+    pub fn refresh_timer_ppi(&mut self) {
+        self.refresh_timer_ppi_at(self.cycles);
+    }
+
     /// 次のタイマ満期までのサイクル数（武装済みタイマがなければ None）。
+    /// 第6段： JIT のタイマ満期ガードからも使うため、基準時刻を引数で
+    /// 受け取る版に分けた。既定の呼び出し（WFI）は現在 cycles を渡す。
     fn cycles_to_next_timer(&self) -> Option<u64> {
+        self.cycles_to_next_timer_at(self.cycles)
+    }
+
+    /// `cycles_now` を現在時刻としたときの次のタイマ満期までの残り。
+    /// CNTVCT は cycles - cntvoff であることに注意（CNTPCT は cycles
+    /// そのもの）。満期ちょうどのときは 0 ではなく None を返す
+    /// （満期に達しているタイマは既に信号が出ているはずで、残り時間
+    /// としては扱わない。`timer_signal` の `now >= cval` と整合する）。
+    fn cycles_to_next_timer_at(&self, cycles_now: u64) -> Option<u64> {
         let mut best: Option<u64> = None;
-        if self.sys.cntp_ctl & 1 != 0 && self.sys.cntp_cval > self.cntpct() {
-            best = Some(self.sys.cntp_cval - self.cntpct());
+        if self.sys.cntp_ctl & 1 != 0 && self.sys.cntp_cval > cycles_now {
+            best = Some(self.sys.cntp_cval - cycles_now);
         }
-        if self.sys.cntv_ctl & 1 != 0 && self.sys.cntv_cval > self.cntvct() {
-            let d = self.sys.cntv_cval - self.cntvct();
+        let cntv_now = cycles_now.wrapping_sub(self.sys.cntvoff);
+        if self.sys.cntv_ctl & 1 != 0 && self.sys.cntv_cval > cntv_now {
+            let d = self.sys.cntv_cval - cntv_now;
             best = Some(best.map_or(d, |b| b.min(d)));
         }
         best

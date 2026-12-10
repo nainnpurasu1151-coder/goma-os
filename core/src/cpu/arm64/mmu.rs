@@ -142,6 +142,47 @@ impl Arm64Core {
         }
     }
 
+    /// JIT形成時の ASID 台帳用の判定（第4段改訂： ASIDE1精密化）。
+    /// 開始VAの変換エントリが global なら None（ASIDE1 の対象外。
+    /// ARM ARM： ASIDE1 はその ASID の非 global エントリだけを無効化し、
+    /// global エントリは ASID を問わず残る。Linux のカーネル写像は
+    /// global、ユーザ写像は非 global である）。非 global なら
+    /// Some(現在のASID)。MMU無効時も None（恒等写像レジームには
+    /// TLB エントリが無いため）。
+    /// 形成直後に呼ぶこと（translate 済みで TLB フロントに対象エントリ
+    /// がある前提）。エントリが見つからない場合は安全側に倒して
+    /// Some を返す（落とし過ぎは再形成で済むが、落とし漏れは陳腐化に
+    /// なるため）。
+    pub(crate) fn jit_form_asid(&self, va: u64) -> Option<u16> {
+        if !self.mmu_on() {
+            return None;
+        }
+        if self.tlb_entry_global(va).unwrap_or(false) {
+            return None;
+        }
+        let tcr = parse_tcr(self.sys.tcr_el1);
+        Some(self.current_asid(&tcr))
+    }
+
+    /// 指定VAの TLB エントリが global かどうか。translate と同じ判定
+    /// （範囲＋ASID/global）でフロントキャッシュ→TLB の順に探す。
+    /// エントリが無ければ None。
+    pub(crate) fn tlb_entry_global(&self, va: u64) -> Option<bool> {
+        let tcr = parse_tcr(self.sys.tcr_el1);
+        let asid = self.current_asid(&tcr);
+        let matches = |e: &TlbEntry| {
+            va >= e.va_base
+                && va < e.va_base + e.pages * 4096
+                && (e.global || e.asid == asid)
+        };
+        if let Some(e) = &self.tlb_front {
+            if matches(e) {
+                return Some(e.global);
+            }
+        }
+        self.tlb_lookup(va, self.current_el).map(|e| e.global)
+    }
+
     /// 仮想アドレス変換。成功時は物理アドレス、失敗時はフォルト内容を返す。
     pub fn translate(
         &mut self,

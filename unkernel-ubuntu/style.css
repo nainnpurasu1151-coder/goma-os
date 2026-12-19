@@ -2,16 +2,25 @@
 html, body { margin: 0; height: 100%; background: #111; color: #eee;
   font-family: system-ui, "Noto Sans JP", sans-serif; }
 body { display: flex; flex-direction: column; }
-#bar { display: flex; align-items: center; gap: 12px; padding: 6px 12px;
-  background: #1c1c1c; border-bottom: 1px solid #333; font-size: 14px; }
+#bar { display: flex; align-items: center; gap: 10px; padding: 6px 12px;
+  background: #1c1c1c; border-bottom: 1px solid #333; font-size: 14px; flex-wrap: wrap; }
 #logo { font-weight: 700; font-size: 16px; }
 #status { color: #9c9; }
 .spacer { flex: 1; }
 button, select { background: #2a2a2a; color: #eee; border: 1px solid #444;
   border-radius: 6px; padding: 5px 12px; font-size: 14px; cursor: pointer; }
 button:disabled { opacity: .45; cursor: default; }
+.view-btn.active { background: #345; border-color: #57a; }
 #boot { background: #7a3b00; border-color: #a85a10; font-weight: 700; }
-#term-wrap { flex: 1; min-height: 0; padding: 4px; }
+#stage { flex: 1; min-height: 0; position: relative; }
+#gui-wrap { position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; background: #000; }
+#gui { max-width: 100%; max-height: 100%; background: #000; outline: none;
+  cursor: default; touch-action: none; }
+#gui:focus { box-shadow: inset 0 0 0 2px #57a; }
+#gui-hint { position: absolute; color: #aaa; font-size: 14px; pointer-events: none;
+  text-align: center; padding: 0 16px; }
+#term-wrap { position: absolute; inset: 0; padding: 4px; }
 #term { height: 100%; }
 #foot { padding: 4px 12px; font-size: 11px; color: #888; background: #161616; }
 :fullscreen #foot { display: none; }

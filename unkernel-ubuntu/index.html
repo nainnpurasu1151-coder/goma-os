@@ -15,22 +15,29 @@
   <span id="logo">ごまOS</span>
   <span id="status">未起動</span>
   <span class="spacer"></span>
+  <button id="view-gui" class="view-btn active">デスクトップ</button>
+  <button id="view-term" class="view-btn">コンソール</button>
   <label>メモリ
     <select id="mem">
-      <option value="256">256 MiB（最軽量）</option>
-      <option value="512" selected>512 MiB（おすすめ）</option>
-      <option value="768">768 MiB</option>
+      <option value="512">512 MiB</option>
+      <option value="768" selected>768 MiB（おすすめ）</option>
       <option value="1024">1024 MiB</option>
+      <option value="1536">1536 MiB</option>
     </select>
   </label>
   <button id="install" hidden>インストール</button>
   <button id="fullscreen">全画面</button>
   <button id="boot">起動</button>
 </header>
-<main id="term-wrap"><div id="term"></div></main>
+<main id="stage">
+  <div id="gui-wrap"><canvas id="gui" tabindex="0" width="1280" height="720"></canvas>
+    <div id="gui-hint">「起動」を押すとUbuntuデスクトップが開きます。画面をクリックするとキーボード・マウスが使えます。</div>
+  </div>
+  <div id="term-wrap" hidden><div id="term"></div></div>
+</main>
 <footer id="foot">
   本物のUbuntu 26.04.1 LTS (arm64) が unkernel（LinuxカーネルのWebAssembly化）の上で動いています。
-  変更はブラウザ内（OPFS）に保存されます。UbuntuはCanonicalの商標です。詳細はREADME。
+  変更はブラウザ内（OPFS）に保存されます。ネット（apt等）は公開Wisp中継経由です。UbuntuはCanonicalの商標です。詳細はREADME。
 </footer>
 <script type="module" src="app.js"></script>
 </body>

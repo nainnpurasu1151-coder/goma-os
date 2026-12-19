@@ -1,16 +1,16 @@
 // ごまOS service worker
 // - アプリ本体をキャッシュ
-// - Ubuntuイメージ(56MB)はGitHubのWebアップロード上限25MBを超えるため
-//   3分割して置き、このSWがRangeリクエストを分割ファイルへ振り分けて
+// - Ubuntuイメージ(約165MB)はGitHubのWebアップロード上限25MBを超えるため
+//   8分割して置き、このSWがRangeリクエストを分割ファイルへ振り分けて
 //   1つのファイルに見せかける（遅延読み込みはそのまま効く）
-const CACHE = "goma-os-v2";
+const CACHE = "goma-os-v3";
 const ASSETS = ["./", "index.html", "app.js", "style.css", "manifest.webmanifest", "icon.svg",
   "vendor/xterm/xterm.mjs", "vendor/xterm/xterm.css",
   "vendor/unkernel/web.mjs", "vendor/unkernel/_chunks/core.mjs",
   "vendor/unkernel/_chunks/client.mjs", "vendor/unkernel/unkernel.wasm"];
-const EROFS_SIZE = 58425344;
-const PART_SIZE = 19475115;
-const PART_COUNT = 3;
+const EROFS_SIZE = 172716032;
+const PART_SIZE = 21589504;
+const PART_COUNT = 8;
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));

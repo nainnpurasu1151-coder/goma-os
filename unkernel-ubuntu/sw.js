@@ -3,13 +3,13 @@
 // - Ubuntuイメージ(約165MB)はGitHubのWebアップロード上限25MBを超えるため
 //   8分割して置き、このSWがRangeリクエストを分割ファイルへ振り分けて
 //   1つのファイルに見せかける（遅延読み込みはそのまま効く）
-const CACHE = "goma-os-v4";
+const CACHE = "goma-os-v5";
 const ASSETS = ["./", "index.html", "app.js", "style.css", "manifest.webmanifest", "icon.svg",
   "vendor/xterm/xterm.mjs", "vendor/xterm/xterm.css",
   "vendor/unkernel/web.mjs", "vendor/unkernel/_chunks/core.mjs",
   "vendor/unkernel/_chunks/client.mjs", "vendor/unkernel/unkernel.wasm"];
-const EROFS_SIZE = 172716032;
-const PART_SIZE = 21589504;
+const EROFS_SIZE = 173199360;
+const PART_SIZE = 21649920;
 const PART_COUNT = 8;
 
 self.addEventListener("install", (e) => {
@@ -30,7 +30,7 @@ async function readRange(baseUrl, start, end) {
     const partStart = idx * PART_SIZE;
     const partEnd = Math.min(partStart + PART_SIZE, EROFS_SIZE) - 1;
     const takeEnd = Math.min(end, partEnd);
-    const partUrl = new URL(`distro/goma-ubuntu.erofs.part0${idx}?v=2`, baseUrl).href;
+    const partUrl = new URL(`distro/goma-ubuntu.erofs.part0${idx}?v=2.1`, baseUrl).href;
     const res = await fetch(partUrl, {
       headers: { Range: `bytes=${pos - partStart}-${takeEnd - partStart}` },
     });

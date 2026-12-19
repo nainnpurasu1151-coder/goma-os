@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<style>body{font-family:system-ui,sans-serif;width:280px;padding:12px;background:#111;color:#eee}
+button{background:#7a3b00;color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:14px;cursor:pointer;width:100%}
+input{width:100%;margin:8px 0;padding:6px;background:#222;color:#eee;border:1px solid #444;border-radius:6px}
+small{color:#999}</style></head>
+<body>
+<b>ごまOS 集中モード</b>
+<p><small>ごまOSを開き、同じウィンドウの他のタブを全部閉じます。閉じたタブの未保存の内容は消えます。</small></p>
+<label><small>ごまOSのURL</small><input id="url" placeholder="https://…/unkernel-ubuntu/"></label>
+<button id="go">ごまOSを開いて他タブを閉じる</button>
+<p><small>ChromeOS本体や他のアプリは止められません（拡張機能の権限外）。</small></p>
+<script src="popup.js"></script>
+</body></html>

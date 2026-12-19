@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "ごまOS 集中モード",
+  "version": "0.1.0",
+  "description": "ごまOSを開いて、同じウィンドウの他のタブを閉じます（ChromeOS本体のプロセスは止められません）",
+  "permissions": ["tabs", "storage"],
+  "action": { "default_popup": "popup.html", "default_title": "ごまOS 集中モード" }
+}

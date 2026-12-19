@@ -1,0 +1,14 @@
+{
+  "name": "ごまOS",
+  "short_name": "ごまOS",
+  "description": "本物のUbuntuがブラウザの中で動く、川原専用OS",
+  "start_url": ".",
+  "scope": ".",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone", "minimal-ui"],
+  "background_color": "#111111",
+  "theme_color": "#111111",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

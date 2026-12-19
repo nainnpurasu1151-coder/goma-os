@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ごまOS</title>
+<meta name="theme-color" content="#111111">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/xterm/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar">
+  <span id="logo">ごまOS</span>
+  <span id="status">未起動</span>
+  <span class="spacer"></span>
+  <label>メモリ
+    <select id="mem">
+      <option value="256">256 MiB（最軽量）</option>
+      <option value="512" selected>512 MiB（おすすめ）</option>
+      <option value="768">768 MiB</option>
+      <option value="1024">1024 MiB</option>
+    </select>
+  </label>
+  <button id="install" hidden>インストール</button>
+  <button id="fullscreen">全画面</button>
+  <button id="boot">起動</button>
+</header>
+<main id="term-wrap"><div id="term"></div></main>
+<footer id="foot">
+  本物のUbuntu 26.04.1 LTS (arm64) が unkernel（LinuxカーネルのWebAssembly化）の上で動いています。
+  変更はブラウザ内（OPFS）に保存されます。UbuntuはCanonicalの商標です。詳細はREADME。
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

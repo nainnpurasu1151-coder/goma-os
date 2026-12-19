@@ -47,6 +47,16 @@ bootBtn.addEventListener("click", async () => {
     term.writeln("[ごまOS] Chrome / Edge 137以降が必要です。");
     bootBtn.disabled = false; return;
   }
+  // Ubuntuイメージは分割ファイルをSWが束ねて配信するので、SWの制御下に入ってから起動する
+  if ("serviceWorker" in navigator && !navigator.serviceWorker.controller) {
+    status.textContent = "準備中…（初回だけ再読み込みします）";
+    await navigator.serviceWorker.ready;
+    if (!sessionStorage.getItem("goma-sw-reloaded")) {
+      sessionStorage.setItem("goma-sw-reloaded", "1");
+      location.reload();
+      return;
+    }
+  }
   const memoryMiB = Number(memSel.value);
   const wisp = new URLSearchParams(location.search).get("wisp") || localStorage.getItem("goma-wisp") || "";
   const t0 = performance.now();

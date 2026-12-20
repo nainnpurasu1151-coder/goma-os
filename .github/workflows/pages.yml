@@ -68,6 +68,7 @@ jobs:
           cp index.html site/
           cp core/target/wasm32-unknown-unknown/release/goma_core.wasm site/
           cp -r unkernel-ubuntu site/
+          cp -r browser site/
           ls -la site/ site/unkernel-ubuntu/
 
       - name: Upload Pages artifact

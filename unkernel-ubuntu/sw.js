@@ -3,7 +3,7 @@
 // - Ubuntuイメージ(約165MB)はGitHubのWebアップロード上限25MBを超えるため
 //   8分割して置き、このSWがRangeリクエストを分割ファイルへ振り分けて
 //   1つのファイルに見せかける（遅延読み込みはそのまま効く）
-const CACHE = "goma-os-v5";
+const CACHE = "goma-os-v6";
 const ASSETS = ["./", "index.html", "app.js", "style.css", "manifest.webmanifest", "icon.svg",
   "vendor/xterm/xterm.mjs", "vendor/xterm/xterm.css",
   "vendor/unkernel/web.mjs", "vendor/unkernel/_chunks/core.mjs",

@@ -161,14 +161,8 @@ bootBtn.addEventListener("click", async () => {
     log: (l) => term.writeln("\r\n[unkernel] " + l),
     onProgress: (p) => { status.textContent = "起動中… " + (p.stage || ""); },
   };
-  try {
-    // worker + OPFS永続ディスク（速い）
-    vm = await createKernel({ ...base, worker: true,
-      disks: [{ kind: "data", template: "bundled", backend: "opfs" }] });
-  } catch (e1) {
-    term.writeln("\r\n[ごまOS] worker起動に失敗、通常モードで再試行します: " + e1.message);
-    vm = await createKernel({ ...base, disks: [await openDataDisk()] });
-  }
+  // workerモードは分割イメージ配信のservice workerを経由できず404になるため使わない
+  vm = await createKernel({ ...base, disks: [await openDataDisk()] });
   status.textContent = `起動しました（${((performance.now() - t0) / 1000).toFixed(1)}秒、メモリ${memoryMiB}MiB）デスクトップ準備中…`;
   const s = fit(); vm.resize(s.cols, s.rows);
   vm.onOutput((bytes) => term.write(bytes));

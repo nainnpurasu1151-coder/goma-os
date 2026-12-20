@@ -1,16 +1,56 @@
-# ごまOS v2.1（unkernel + 本物のUbuntu + GUI + apt）
+# ごまOS v3（ブラウザ専用・超軽量）
 
-学校のChromebookのブラウザの中で、本物のUbuntu 26.04.1 LTS (arm64) が
+学校のChromebookのブラウザの中で、ブラウザ専用の最小構成Linuxが
 unkernel（本物のLinuxカーネルをWebAssembly化したもの）の上で起動する。
-見た目だけの「Ubuntu風」ではない。`/etc/os-release` も systemd も本物。
-v2で軽量デスクトップ（GUI）とaptが入り、v2.1で見た目改善・権限修正・
-CA証明書バンドル生成を焼き込んだ。
+川原の指示（2026-12-20）「ブラウザ以外の機能いらないから軽くして」を受け、
+v2.1のデスクトップ一式を捨て、起動したらすぐEpiphany（WebKitGTK）が
+全画面で開く形にした。土台はUbuntu 26.04.1 LTS (arm64) 最小構成
+（systemd・Xorg・Openbox・fcitx5/mozc・IPAゴシックのみ）。
+デスクトップアプリ・apt/dpkg・Python/Perl・GTK3等は削除済み。
+コンソール表示（デバッグ用）と永続ディスク（OPFS、ブックマーク等）は維持。
+既存の永続ディスクはそのまま使える（user/ホーム/Epiphanyプロファイル互換。
+古いデスクトップ設定は起動時にv3設定へ自動同期される）。
 
 公開URL: https://nainnpurasu1151-coder.github.io/goma-os/unkernel-ubuntu/
 
 既存の自作x86_64/Windows線（`~/workspace/goma-os/` の他部分）には触っていない。
 
 ## 実測
+
+### v3（2026-12-20、Node上のunkernel SDK 0.3.0、メモリ1024MiB）
+
+- 選定: Epiphany 49.2 + WebKitGTK 6.0（Ubuntu公式arm64パッケージ）。
+  Falkon/QtWebEngineはGL無しでは描画できず容量も同等以上、NetSurfは
+  現代のWeb（JS）に弱く、LuakitはWebKit同等容量で操作が特殊なため不採用。
+  Alpine案はWebKit+Mesa+LLVMの容量が同等で、永続ディスク互換と
+  既存ビルド経路を活かせるUbuntu最小構成を選んだ。
+- 描画の要: WebKitGTKはEGL初期化が必須で、`/dev/dri`が無いこの環境では
+  MesaのソフトウェアGLが要る。当初「Web process crashed」だった真因は
+  prepareで削ったlibgallium/libLLVM/libz3欠落によるEGL初期化失敗
+  （`EGL_BAD_PARAMETER`）。libgallium + softpipeドライバで描画成功。
+  libLLVM（139MB）はsoftpipeでは使われないため、自作スタブ
+  （`build/stub/`、337シンボル、55KB）に置換して大幅削減した。
+  WebGL等のLLVM経路を使うページは未検証。
+- イメージ: **erofs 232,415,232バイト（約222MB）**、
+  SHA256 `34262e83c0e9aaf6a1d2400e37ed1fafae88eeb38054cc48a19a0d89b93a7d9e`、
+  **11分割**（各21,128,658バイト、末尾のみ21,128,652バイト）。
+  sw.jsはキャッシュ`goma-os-v7`、分割URLは`?v=3`。
+  v2.1（約165MB）よりイメージは大きい（ブラウザ+WebKit+ソフトウェアGLの分）。
+  ただし遅延読み込みのため起動時に全部は落とさない。
+  動作面はデスクトップ一式が無くなり、ゲストメモリ使用量は
+  ブラウザ表示後で約215MiB（1024MiB割当時）。
+- Node実測（出荷イメージそのもの、新規起動）: 表示開始約6.1秒、
+  ブラウザ自動起動・全画面スタートページ描画をフレーム取得で確認
+  （約31秒地点、`build/v3-screenshot.png`）、systemd `running`・
+  失敗ユニット0、`[FAILED]`なし、user権限で`/dev/fb0`読み書き・
+  `/dev/input/event0`読み取り可、CA証明書112件・openssl verify OK、
+  Epiphany既定確認ダイアログ無効（gsettings override）。
+- 日本語: IPAゴシック + fcitx5/mozc（Ctrl+Space）を維持。
+  mozcでの実入力変換は実機確認待ち。
+- 未検証: Chromebook実機での起動・描画・操作感・実サイト表示、
+  公開Wisp中継経由の実インターネット閲覧、WebGL、動画再生。
+  実機確認は川原のみ可能。
+
 
 ### v1（2026-12-19、Chromebook実機で川原が確認）
 
@@ -169,20 +209,42 @@ node serve.mjs .. 8931         # ローカル配信（Range対応）
 erofsイメージは読み取り専用で、変更はブラウザ内の永続データディスク
 （OPFS、失敗時はIndexedDB）に残る。
 
-## 公開更新手順（v2.1）
+## 公開更新手順（v3）
 
 GitHubリポジトリ `nainnpurasu1151-coder/goma-os` の `unkernel-ubuntu/` 配下で、
 次を置き換える（Webアップロード、1ファイル25MB未満）:
 
-- `sw.js`（3,942バイト）
+- `index.html`（1,871バイト）
+- `app.js`（7,980バイト）
+- `sw.js`（3,978バイト、キャッシュ`goma-os-v7`・分割URL`?v=3`）
 - `README.md`（このファイル）
-- `distro/goma-ubuntu.erofs.part00` 〜 `part07`（各21,649,920バイト、置き換え）
+- `distro/goma-ubuntu.erofs.part00` 〜 `part10`
+  （part00〜09は各21,128,658バイト、part10は21,128,652バイト。
+  part00〜07は置き換え、part08〜10は新規）
 
-`vendor/`、`extension/`、`manifest.webmanifest`、`icon.svg` は変更なし。
+`vendor/`、`extension/`、`manifest.webmanifest`、`icon.svg`、`style.css` は変更なし。
 Pagesのワークフロー（`.github/workflows/pages.yml`）は
 `unkernel-ubuntu/` を丸ごとsiteへコピーする設定済みなので変更不要。
-公開後は公開URLで全アセット200と分割ファイルのRange 206を確認し、
-実機でデスクトップ起動・apt・日本語入力を確認する。
+公開後は公開URLで全アセット200と全分割ファイルのRange 206、
+公開sw.jsのキャッシュ版（goma-os-v7）を確認してから実機テストを依頼する。
+実機ではCtrl+Shift+R後に起動し、ブラウザ全画面表示・実サイト・
+日本語入力を確認する。サイトデータは消さないこと（永続ディスクがそこにある）。
+
+### v3再現手順（要点）
+
+```sh
+cd build
+# rootfs-test = v2.1 rootfs + epiphany-browser + fcitx5-frontend-gtk4 展開済み
+# （extract-debs2.py で新規debのみ展開）
+tar -cf - -C rootfs-test . | tar -xf - -C rootfs-browser
+python3 strip-browser.py "$PWD/rootfs-browser"   # ブラウザ以外を削除
+# libLLVMをスタブに置換（build/stub/ 参照）、libz3削除、GALLIUM_DRIVER=softpipe
+./configure-browser.sh   # セッション/サービス/スタートページ
+./prepare-browser.sh     # 証明書・スキーマ・キャッシュ生成
+./host-tools/old/usr/bin/mkfs.erofs -L kwroot -zzstd,15 goma-browser-v3.erofs rootfs-browser
+node v3-test.mjs "$PWD/goma-browser-v3.erofs" 1024 "$PWD/v3-screenshot.ppm"
+split -b 21128658 -d goma-browser-v3.erofs ../distro/goma-ubuntu.erofs.part
+```
 
 ## 「電源を入れたらごまOS、ChromeOSは開かない」について
 

@@ -4,8 +4,8 @@ import { Terminal } from "./vendor/xterm/xterm.mjs";
 
 const $ = (id) => document.getElementById(id);
 const status = $("status"), bootBtn = $("boot"), memSel = $("mem");
-memSel.value = localStorage.getItem("goma-mem") || "768";
-if (![...memSel.options].some((o) => o.value === memSel.value)) memSel.value = "768";
+memSel.value = localStorage.getItem("goma-mem") || "1024";
+if (![...memSel.options].some((o) => o.value === memSel.value)) memSel.value = "1024";
 memSel.addEventListener("change", () => localStorage.setItem("goma-mem", memSel.value));
 
 const term = new Terminal({ fontSize: 14, cursorBlink: true, scrollback: 5000,
@@ -19,8 +19,8 @@ function fit() {
   return { cols, rows };
 }
 addEventListener("resize", () => { const s = fit(); vm?.resize(s.cols, s.rows); });
-term.writeln("ごまOS v2 — 本物のUbuntu 26.04.1 LTS (arm64)");
-term.writeln("「起動」を押すとLinuxカーネルから起動し、デスクトップが開きます。");
+term.writeln("ごまOS v3 — ブラウザ専用（Ubuntu 26.04.1 LTS arm64 最小構成）");
+term.writeln("「起動」を押すとLinuxカーネルから起動し、ブラウザが全画面で開きます。");
 term.writeln("集中モード: 起動前に他のタブ・アプリを閉じると軽くなります（README参照）。");
 term.writeln("");
 
@@ -140,8 +140,8 @@ bootBtn.addEventListener("click", async () => {
   }
   const memoryMiB = Number(memSel.value);
   const params = new URLSearchParams(location.search);
-  // ネット: 既定で公開Wisp中継（apt等用）。?wisp= で差し替え、?net=0 で無効。
-  // 中継は接続先ホスト名を見る。aptはhttps化済みなので中身は見えない。
+  // ネット: 既定で公開Wisp中継（ブラウザ用）。?wisp= で差し替え、?net=0 で無効。
+  // 中継は接続先ホスト名を見る。httpsのページの中身は見えない。
   const wispParam = params.get("wisp") || localStorage.getItem("goma-wisp") || "";
   const wispServers = params.get("net") === "0" ? null
     : (wispParam ? wispParam.split(",")
@@ -153,7 +153,7 @@ bootBtn.addEventListener("click", async () => {
     memoryMiB,
     display: { width: 1280, height: 720 },
     onDisplay: (mode) => {
-      if (mode) status.textContent = `デスクトップ表示中（${mode.width}x${mode.height}）`;
+      if (mode) status.textContent = `ブラウザ表示中（${mode.width}x${mode.height}）`;
     },
     ...(wispServers
       ? { net: { kind: "net", backend: { kind: "wisp", servers: wispServers } } }
@@ -163,7 +163,7 @@ bootBtn.addEventListener("click", async () => {
   };
   // workerモードは分割イメージ配信のservice workerを経由できず404になるため使わない
   vm = await createKernel({ ...base, disks: [await openDataDisk()] });
-  status.textContent = `起動しました（${((performance.now() - t0) / 1000).toFixed(1)}秒、メモリ${memoryMiB}MiB）デスクトップ準備中…`;
+  status.textContent = `起動しました（${((performance.now() - t0) / 1000).toFixed(1)}秒、メモリ${memoryMiB}MiB）ブラウザ準備中…`;
   const s = fit(); vm.resize(s.cols, s.rows);
   vm.onOutput((bytes) => term.write(bytes));
   term.onData((d) => vm.write(d));

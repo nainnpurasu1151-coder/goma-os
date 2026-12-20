@@ -15,13 +15,13 @@
   <span id="logo">ごまOS</span>
   <span id="status">未起動</span>
   <span class="spacer"></span>
-  <button id="view-gui" class="view-btn active">デスクトップ</button>
+  <button id="view-gui" class="view-btn active">ブラウザ</button>
   <button id="view-term" class="view-btn">コンソール</button>
   <label>メモリ
     <select id="mem">
       <option value="512">512 MiB</option>
-      <option value="768" selected>768 MiB（おすすめ）</option>
-      <option value="1024">1024 MiB</option>
+      <option value="768">768 MiB</option>
+      <option value="1024" selected>1024 MiB（おすすめ）</option>
       <option value="1536">1536 MiB</option>
     </select>
   </label>
@@ -31,13 +31,13 @@
 </header>
 <main id="stage">
   <div id="gui-wrap"><canvas id="gui" tabindex="0" width="1280" height="720"></canvas>
-    <div id="gui-hint">「起動」を押すとUbuntuデスクトップが開きます。画面をクリックするとキーボード・マウスが使えます。</div>
+    <div id="gui-hint">「起動」を押すとブラウザが全画面で開きます。画面をクリックするとキーボード・マウスが使えます。</div>
   </div>
   <div id="term-wrap" hidden><div id="term"></div></div>
 </main>
 <footer id="foot">
-  本物のUbuntu 26.04.1 LTS (arm64) が unkernel（LinuxカーネルのWebAssembly化）の上で動いています。
-  変更はブラウザ内（OPFS）に保存されます。ネット（apt等）は公開Wisp中継経由です。UbuntuはCanonicalの商標です。詳細はREADME。
+  ブラウザ専用のごまOS v3。Ubuntu 26.04.1 LTS (arm64) 最小構成が unkernel（LinuxカーネルのWebAssembly化）の上で動いています。
+  ブックマーク等の変更はブラウザ内（OPFS）に保存されます。ネットは公開Wisp中継経由です。UbuntuはCanonicalの商標です。詳細はREADME。
 </footer>
 <script type="module" src="app.js"></script>
 </body>

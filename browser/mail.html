@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ごまメール</title>
-<link rel="stylesheet" href="mail.css?v=1">
+<link rel="stylesheet" href="mail.css?v=2">
 </head>
 <body>
 <header>
@@ -14,12 +14,15 @@
   <a id="backlink" href="./">ブラウザに戻る</a>
 </header>
 <div id="notice">
-  Gmailの未読メール（最大20件）だけを軽く表示します。送信・削除・既読化はできません。
+  Gmailの未読メール（最大20件）だけを軽く表示します。既読メールは取得できません。
+  最初は「メイン」カテゴリを表示するので、広告（プロモーション）は混ざりません。
+  送信・削除・既読化はできません。
   通信は公開中継経由で、接続先が中継運営者に見える可能性があります。
   パスワード入力はGoogle公式画面でのみ行ってください（この画面では受け取りません）。
 </div>
 <main>
   <section id="listpane">
+    <div id="categories"></div>
     <div id="listhead"><span id="count"></span><button id="clearcache" title="保存した一覧を消す">一覧を消す</button></div>
     <div id="list"></div>
   </section>
@@ -32,6 +35,6 @@
 <script src="vendor/scramjet.js?v=1"></script>
 <script src="vendor/controller.api.js?v=1"></script>
 <script src="vendor/epoxy.js?v=1"></script>
-<script src="mail.js?v=1"></script>
+<script src="mail.js?v=2"></script>
 </body>
 </html>

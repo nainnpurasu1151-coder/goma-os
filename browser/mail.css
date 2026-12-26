@@ -10,6 +10,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 12px;background:#4a3
 #notice{padding:6px 12px;font-size:12px;background:#efe7f7;color:#4a3a63;border-bottom:1px solid #ddd2ec}
 main{flex:1;display:flex;min-height:0}
 #listpane{width:380px;max-width:45%;display:flex;flex-direction:column;border-right:1px solid #ddd2ec;background:#fff}
+#categories{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px;border-bottom:1px solid #eee}
+#categories .cat{border:1px solid #ccc;background:#fff;border-radius:14px;padding:4px 12px;font-size:13px;cursor:pointer;color:#555}
+#categories .cat.active{background:#4a3a63;border-color:#4a3a63;color:#fff}
 #listhead{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;font-size:13px;color:#555;border-bottom:1px solid #eee}
 #clearcache{border:1px solid #ccc;background:#fff;border-radius:12px;padding:2px 10px;font-size:12px;cursor:pointer;color:#555}
 #list{flex:1;overflow-y:auto}

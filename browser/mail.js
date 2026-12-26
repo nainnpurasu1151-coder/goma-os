@@ -5,8 +5,23 @@ const BASE = location.pathname.replace(/[^/]*$/, "");
 const WISP_SERVERS = ["wss://anura.pro/", "wss://wisp.mercurywork.shop/"];
 const ACCOUNT = (/^[0-9]$/.test(new URLSearchParams(location.search).get("u") || ""))
   ? new URLSearchParams(location.search).get("u") : "0";
-const FEED_URL = "https://mail.google.com/mail/u/" + ACCOUNT + "/feed/atom";
-const CACHE_KEY = "goma-mail-cache-v1";
+// カテゴリ別フィード（ラベルを付けるとそのカテゴリの未読だけ返る）。
+// 既定は「メイン」で、プロモーション（広告）等が一覧を埋めないようにする。
+const CATEGORIES = [
+  { key: "primary", label: "メイン", feed: "^sq_ig_i_personal" },
+  { key: "all", label: "すべて", feed: "" },
+  { key: "promo", label: "プロモーション", feed: "^sq_ig_i_promo" },
+  { key: "social", label: "ソーシャル", feed: "^sq_ig_i_social" },
+  { key: "updates", label: "新着", feed: "^sq_ig_i_notification" },
+  { key: "forums", label: "フォーラム", feed: "^sq_ig_i_group" },
+];
+let currentCategory = CATEGORIES[0];
+function feedUrl(cat) {
+  const c = cat || currentCategory;
+  return "https://mail.google.com/mail/u/" + ACCOUNT + "/feed/atom" +
+    (c.feed ? "/" + encodeURIComponent(c.feed) : "");
+}
+const CACHE_KEY = "goma-mail-cache-v2";
 const MOCK = new URLSearchParams(location.search).has("mock");
 
 const $ = (id) => document.getElementById(id);
@@ -33,8 +48,11 @@ function parseAtom(xml) {
   for (const m of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
     const e = m[1];
     const link = decodeEntities((e.match(/<link[^>]*href="([^"]*)"/) || [])[1] || "");
-    const messageId = (link.match(/message_id=([0-9]+)/) || [])[1]
-      || (tagText(e, "id").match(/:([0-9]+)$/) || [])[1] || "";
+    // linkのmessage_idは16進（例: 18c12c97610d2414）。<id>末尾は同じIDの10進表記。
+    const hexId = (link.match(/message_id=([0-9a-fA-F]+)/) || [])[1] || "";
+    const decId = (tagText(e, "id").match(/:([0-9]+)$/) || [])[1] || "";
+    const messageId = hexId
+      || (decId ? BigInt(decId).toString(16) : "");
     list.push({
       id: tagText(e, "id") || messageId,
       from: tagText(e, "name"),
@@ -43,15 +61,20 @@ function parseAtom(xml) {
       summary: tagText(e, "summary"),
       date: tagText(e, "modified") || tagText(e, "issued"),
       messageId,
+      link,
     });
   }
   return { account, fullcount: isNaN(fullcount) ? list.length : fullcount, entries: list };
 }
 function printUrl(entry) {
-  // message_id（10進）-> スレッドID（16進）でGmail印刷ビューを開く
-  if (!/^[0-9]+$/.test(entry.messageId)) return "";
-  const hex = BigInt(entry.messageId).toString(16);
-  return "https://mail.google.com/mail/u/" + ACCOUNT + "/?ui=2&view=pt&search=all&th=" + hex;
+  // 印刷ビューは msg=<16進message_id> で開く（th=はスレッドID用で別物。
+  // 以前は10進と誤認して変換し、存在しないスレッドを開いていた）。
+  let hex = "";
+  if (/^[0-9a-fA-F]+$/.test(entry.messageId || "")) hex = entry.messageId.toLowerCase();
+  else if (entry.link) hex = ((entry.link.match(/message_id=([0-9a-fA-F]+)/) || [])[1] || "").toLowerCase();
+  if (!hex) return "";
+  return "https://mail.google.com/mail/u/" + ACCOUNT +
+    "/?ui=2&view=pt&dsqt=1&search=all&msg=" + hex;
 }
 function fmtDate(iso) {
   const d = new Date(iso);
@@ -64,12 +87,13 @@ function fmtDate(iso) {
 }
 function setStatus(t) { $("status").textContent = t; }
 
+function cacheKey() { return CACHE_KEY + "-" + currentCategory.key; }
 function loadCache() {
-  try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) || "[]"); return Array.isArray(c) ? c : []; }
+  try { const c = JSON.parse(localStorage.getItem(cacheKey()) || "[]"); return Array.isArray(c) ? c : []; }
   catch (e) { return []; }
 }
 function saveCache() {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify(entries.slice(0, 40))); } catch (e) {}
+  try { localStorage.setItem(cacheKey(), JSON.stringify(entries.slice(0, 40))); } catch (e) {}
 }
 function mergeEntries(fresh) {
   // フィードは未読のみ。前に見た分を残し、フィードから消えたものは既読扱いで薄く表示
@@ -80,14 +104,36 @@ function mergeEntries(fresh) {
   saveCache();
 }
 
+function renderCategories() {
+  const bar = $("categories");
+  if (!bar) return;
+  bar.innerHTML = "";
+  for (const c of CATEGORIES) {
+    const btn = document.createElement("button");
+    btn.textContent = c.label;
+    btn.className = "cat" + (c.key === currentCategory.key ? " active" : "");
+    btn.addEventListener("click", () => {
+      if (c.key === currentCategory.key) return;
+      currentCategory = c;
+      selectedId = null;
+      document.body.classList.remove("viewing");
+      renderCategories();
+      refresh();
+    });
+    bar.appendChild(btn);
+  }
+}
 function renderList(info) {
   const list = $("list");
   list.innerHTML = "";
   $("count").textContent = info
-    ? (info.account ? info.account + " / " : "") + "未読 " + info.fullcount + "件"
+    ? (info.account ? info.account + " / " : "") + currentCategory.label +
+      "の未読 " + info.fullcount + "件"
     : "";
   if (!entries.length) {
-    list.innerHTML = '<div class="empty">未読メールはありません。</div>';
+    list.innerHTML = '<div class="empty">「' + currentCategory.label +
+      '」に未読メールはありません。<br>既読メールはこの画面では取得できません（未読のみ・最大20件）。' +
+      '他のカテゴリも上のボタンで切り替えられます。</div>';
     return;
   }
   for (const e of entries) {
@@ -166,7 +212,7 @@ function fetchFeed() {
     let loaded = false;
     const ts = Date.now();
     el.addEventListener("load", () => { loaded = true; });
-    fetchFrame.go(FEED_URL + "?_=" + ts);
+    fetchFrame.go(feedUrl() + "?_=" + ts);
     const timer = setInterval(() => {
       try {
         const doc = el.contentDocument;
@@ -267,7 +313,7 @@ const MOCK_FEED = `<?xml version="1.0" encoding="UTF-8"?>
 <entry>
 <title>明日の予定について</title>
 <summary>お疲れさまです。明日の打ち合わせは10時からです。資料を添付しました。</summary>
-<link rel="alternate" href="https://mail.google.com/mail?account_id=test@example.com&amp;message_id=1860000000000000001&amp;view=conv&amp;extsrc=atom" type="text/html"/>
+<link rel="alternate" href="https://mail.google.com/mail?account_id=test@example.com&amp;message_id=19d00c25323a0001&amp;view=conv&amp;extsrc=atom" type="text/html"/>
 <modified>2026-12-27T01:00:00Z</modified>
 <id>tag:gmail.google.com,2004:1860000000000000001</id>
 <author><name>山田 太郎</name><email>yamada@example.com</email></author>
@@ -275,7 +321,7 @@ const MOCK_FEED = `<?xml version="1.0" encoding="UTF-8"?>
 <entry>
 <title><![CDATA[【お知らせ】メンテナンス &amp; 更新]]></title>
 <summary>今夜0時からメンテナンスを行います。</summary>
-<link rel="alternate" href="https://mail.google.com/mail?account_id=test@example.com&amp;message_id=1860000000000000002&amp;view=conv&amp;extsrc=atom" type="text/html"/>
+<link rel="alternate" href="https://mail.google.com/mail?account_id=test@example.com&amp;message_id=19d00c25323a0002&amp;view=conv&amp;extsrc=atom" type="text/html"/>
 <modified>2026-12-26T15:30:00Z</modified>
 <id>tag:gmail.google.com,2004:1860000000000000002</id>
 <author><name>サポート</name><email>support@example.com</email></author>
@@ -286,10 +332,11 @@ if (typeof document !== "undefined" && $("refresh")) {
   $("refresh").addEventListener("click", refresh);
   $("clearcache").addEventListener("click", () => {
     entries = entries.filter((e) => !e.read);
-    try { localStorage.removeItem(CACHE_KEY); } catch (e) {}
+    try { localStorage.removeItem(cacheKey()); } catch (e) {}
     saveCache(); renderList(lastInfo);
   });
+  renderCategories();
   $("backtolist").addEventListener("click", () => document.body.classList.remove("viewing"));
   refresh();
 }
-if (typeof module !== "undefined") module.exports = { parseAtom, printUrl, MOCK_FEED };
+if (typeof module !== "undefined") module.exports = { parseAtom, printUrl, feedUrl, CATEGORIES, MOCK_FEED };

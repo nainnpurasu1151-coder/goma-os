@@ -34,11 +34,13 @@
   nav input{display:none}
   nav label{background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:999px;
              padding:9px 18px;font-size:15px;cursor:pointer;font-weight:600;margin:0}
+  body:has(#tab-home:checked) label[for="tab-home"],
   body:has(#tab-ytlive:checked) label[for="tab-ytlive"],
   body:has(#tab-design:checked) label[for="tab-design"],
   body:has(#tab-comment:checked) label[for="tab-comment"],
   body:has(#tab-stream:checked) label[for="tab-stream"],
   body:has(#tab-thumb:checked) label[for="tab-thumb"]{background:var(--text);color:#11131c;border-color:var(--text)}
+  body:has(#tab-home:checked) #pack-home,
   body:has(#tab-ytlive:checked) #pack-ytlive,
   body:has(#tab-design:checked) #pack-design,
   body:has(#tab-comment:checked) #pack-comment,
@@ -116,6 +118,23 @@
   .ov-standby .scene{font-size:64px;font-weight:800;z-index:1}
   .ov-standby .title{font-size:130px;font-weight:900;z-index:1;text-shadow:0 6px 30px rgba(0,0,0,.45)}
   .ov-standby .count{font-size:84px;font-weight:900;z-index:1;color:#ffe9a8}
+
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px}
+  .step h3{margin:0 0 10px;font-size:17px}
+  .check{display:flex;gap:10px;align-items:center;background:var(--panel2);border:1px solid var(--line);
+         border-radius:12px;padding:11px 14px;margin:8px 0;cursor:pointer;font-size:15px;color:var(--text)}
+  .check input{width:20px;height:20px;accent-color:var(--pink);flex:none}
+  .check.done{opacity:.55;text-decoration:line-through}
+  .check .go{margin-left:auto;background:var(--panel);border:1px solid var(--line);color:var(--cyan);
+             border-radius:999px;padding:3px 12px;font-size:13px;font-weight:700;flex:none}
+  .preset-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+  .preset-row button{flex:1;min-width:140px;background:var(--panel2);border:1px solid var(--line);color:var(--text);
+    border-radius:14px;padding:16px;font-size:16px;font-weight:800;cursor:pointer}
+  .preset-row button:hover{border-color:var(--gold)}
+  .progress{height:14px;background:var(--panel2);border-radius:999px;overflow:hidden;margin-top:10px}
+  .progress>div{height:100%;background:linear-gradient(90deg,var(--gold),var(--pink));transition:width .4s}
+  iframe.ov-preview{width:100%;aspect-ratio:16/9;border:1px solid var(--line);border-radius:12px;margin-top:14px;
+    background:repeating-conic-gradient(#232636 0% 25%,#1a1d2b 0% 50%) 0 0/24px 24px}
 </style>
 </head>
 <body>
@@ -134,7 +153,8 @@
 </div></div>
 
 <nav id="tabs">
-  <input type="radio" name="pack" id="tab-ytlive" checked><label for="tab-ytlive">配信準備</label>
+  <input type="radio" name="pack" id="tab-home" checked><label for="tab-home">ホーム</label>
+  <input type="radio" name="pack" id="tab-ytlive"><label for="tab-ytlive">配信準備</label>
   <input type="radio" name="pack" id="tab-design"><label for="tab-design">画面デザイン</label>
   <input type="radio" name="pack" id="tab-comment"><label for="tab-comment">コメント表示</label>
   <input type="radio" name="pack" id="tab-stream"><label for="tab-stream">配信中ツール</label>
@@ -173,6 +193,7 @@
       <div class="urlbox" id="ov-url"></div>
       <button class="act" onclick="copyText(document.getElementById('ov-url').textContent)">OBS用URLをコピー</button>
       <button class="sub" onclick="window.open(document.getElementById('ov-url').textContent,'_blank')">プレビューを開く</button>
+      <iframe class="ov-preview" id="ov-preview" title="オーバーレイプレビュー"></iframe>
     </div>
 
     <div class="card">
@@ -216,6 +237,33 @@
       <button class="act" onclick="spinLottery()">抽選する</button>
       <div class="result" id="lot-result"></div>
     </div>
+  </div>
+</section>
+
+
+<!-- ============ ホーム ============ -->
+<section class="pack" id="pack-home">
+  <div class="card" style="margin-bottom:18px">
+    <h2>ワンクリック設定</h2>
+    <p class="desc">配信の種類を選ぶだけで、待機画面・オーバーレイ・タイトル・概要欄の初期値をまとめてセットします。</p>
+    <div class="preset-row">
+      <button onclick="applyPreset('chat')">雑談配信</button>
+      <button onclick="applyPreset('game')">ゲーム配信</button>
+      <button onclick="applyPreset('song')">歌枠</button>
+      <button onclick="applyPreset('work')">作業配信</button>
+    </div>
+    <p class="desc" id="preset-status" style="margin-top:12px"></p>
+  </div>
+  <div class="card" style="margin-bottom:18px">
+    <h2>今日の配信チェックリスト</h2>
+    <p class="desc">配信前・配信中・配信後の作業を上から順に。チェックはこのブラウザに保存されます。</p>
+    <div class="progress"><div id="check-progress" style="width:0%"></div></div>
+    <p class="desc" id="check-count" style="margin-top:8px"></p>
+  </div>
+  <div class="steps">
+    <div class="card step"><h3>配信前</h3><div id="checks-before"></div></div>
+    <div class="card step"><h3>配信中</h3><div id="checks-live"></div></div>
+    <div class="card step"><h3>配信後</h3><div id="checks-after"></div></div>
   </div>
 </section>
 
@@ -271,6 +319,33 @@
       </select>
       <canvas class="thumb" id="s-canvas" width="1920" height="1080"></canvas>
       <button class="act" onclick="downloadCanvas('s-canvas','schedule.png')">PNGをダウンロード</button>
+    </div>
+
+
+    <div class="card">
+      <h2>配信タイトルメーカー<span class="tag free">無料</span></h2>
+      <p class="desc">ジャンルとキーワードからタイトル候補を作ります。</p>
+      <label>ジャンル</label>
+      <select id="ti-genre">
+        <option value="雑談">雑談</option><option value="ゲーム">ゲーム</option>
+        <option value="歌枠">歌枠</option><option value="作業">作業</option>
+      </select>
+      <label>キーワード</label>
+      <input type="text" id="ti-key" value="初見歓迎">
+      <button class="act" onclick="genTitles()">候補を作る</button>
+      <textarea id="ti-out" readonly></textarea>
+    </div>
+
+    <div class="card">
+      <h2>配信後まとめ生成<span class="tag free">無料</span></h2>
+      <p class="desc">チャプター記録と合わせて、概要欄追記文とお礼投稿文を作ります。</p>
+      <label>配信タイトル</label>
+      <input type="text" id="af-title" value="雑談配信">
+      <label>次回予定</label>
+      <input type="text" id="af-next" value="明日20:00〜">
+      <button class="act" onclick="genAfter()">まとめを生成</button>
+      <textarea id="af-out" readonly></textarea>
+      <button class="sub" onclick="copyText(document.getElementById('af-out').value)">コピー</button>
     </div>
 
     <div class="card">
@@ -485,7 +560,7 @@ function applyPro(){
   });
   document.getElementById("prostatus").textContent = isPro ? "Pro有効" : "無料版";
   renderWidgetPreview(); drawMenu(); drawNotice(); drawThumb(); drawStandby(); genChatCss();
-  drawSchedule(); drawOverlay(); genOverlayUrl();
+  drawSchedule(); drawOverlay(); genOverlayUrl(); renderChecks();
 }
 function unlockPro(){
   const v = document.getElementById("procode").value.trim();
@@ -958,6 +1033,95 @@ async function toggleComments(keyArg, vidArg){
 }
 
 
+
+/* ---------- ホーム：チェックリスト＆プリセット ---------- */
+const CHECKS = {
+  before:[["配信タイトルを決める","ytlive"],["サムネイルを作る","thumb"],["概要欄を用意する","ytlive"],
+          ["待機画面をOBSに入れる","ytlive"],["スケジュール告知を出す","ytlive"],["マイク・音量チェック",null]],
+  live:[["オーバーレイをOBSに適用","stream"],["コメント表示を開始","comment"],["チャプター記録を開始","ytlive"],
+        ["抽選・参加型企画","stream"]],
+  after:[["チャプターを概要欄に貼る","ytlive"],["お礼投稿をする","ytlive"],["次回予定を告知","ytlive"],
+         ["切り抜き候補をメモ",null]]
+};
+function goTab(pack){ document.getElementById("tab-"+pack).checked = true; window.scrollTo({top:0,behavior:"smooth"}); }
+function renderChecks(){
+  const saved = JSON.parse(store.get("goma-checks")||"{}");
+  let total = 0, done = 0;
+  for(const phase of ["before","live","after"]){
+    const box = document.getElementById("checks-"+phase);
+    box.innerHTML = "";
+    CHECKS[phase].forEach(([label,tab],i)=>{
+      const id = phase+"-"+i; total++;
+      const row = document.createElement("label");
+      row.className = "check" + (saved[id] ? " done" : "");
+      const cb = document.createElement("input");
+      cb.type = "checkbox"; cb.checked = !!saved[id];
+      if(cb.checked) done++;
+      cb.onchange = ()=>{
+        const cur = JSON.parse(store.get("goma-checks")||"{}");
+        cur[id] = cb.checked; store.set("goma-checks", JSON.stringify(cur));
+        renderChecks();
+      };
+      row.append(cb, document.createTextNode(label));
+      if(tab){
+        const go = document.createElement("button");
+        go.className = "go"; go.textContent = "開く";
+        go.onclick = e=>{ e.preventDefault(); goTab(tab); };
+        row.append(go);
+      }
+      box.append(row);
+    });
+  }
+  document.getElementById("check-progress").style.width = (total?done/total*100:0)+"%";
+  document.getElementById("check-count").textContent = `${done} / ${total} 完了`;
+}
+const PRESETS = {
+  chat:{title:"雑談配信", theme:"sakura", ytheme:"0", label:"登録者数", desc:"今日は雑談配信です。コメントお待ちしています！", tags:"#雑談配信 #初見歓迎"},
+  game:{title:"ゲーム配信", theme:"neon", ytheme:"3", label:"登録者数", desc:"ゲーム配信です。ネタバレは控えめにお願いします。", tags:"#ゲーム配信 #初見歓迎"},
+  song:{title:"歌枠", theme:"gold", ytheme:"2", label:"高評価", desc:"歌枠です。リクエストはコメントでどうぞ。", tags:"#歌枠 #Vtuber"},
+  work:{title:"作業配信", theme:"neon", ytheme:"0", label:"作業時間", desc:"一緒に作業しましょう。コメントはゆっくり読みます。", tags:"#作業配信 #勉強"}
+};
+function applyPreset(key){
+  const p = PRESETS[key]; if(!p) return;
+  document.getElementById("y-title").value = p.title;
+  document.getElementById("y-theme").value = p.ytheme;
+  document.getElementById("ov-theme").value = p.theme;
+  document.getElementById("ov-label").value = p.label;
+  document.getElementById("desc-body").value = p.desc;
+  document.getElementById("desc-tags").value = p.tags;
+  document.getElementById("af-title").value = p.title;
+  drawStandby(); genOverlayUrl(); genDescription();
+  document.getElementById("preset-status").textContent =
+    `「${p.title}」設定を適用しました。配信準備タブで待機画面、配信中ツールタブでオーバーレイを確認してください。`;
+}
+function genTitles(){
+  const g = document.getElementById("ti-genre").value;
+  const k = document.getElementById("ti-key").value.trim();
+  const list = [
+    `【${g}】${k}！みんな集まれ〜`,
+    `${k}｜${g}配信、はじめます`,
+    `【${g}】${k}な夜`,
+    `${g}しながら${k}【ライブ】`,
+    `【初見歓迎】${g}配信 ${k}`
+  ];
+  document.getElementById("ti-out").value = list.join("\n");
+}
+function genAfter(){
+  const title = document.getElementById("af-title").value;
+  const next = document.getElementById("af-next").value;
+  const chapters = document.getElementById("ch-list").value;
+  document.getElementById("af-out").value =
+`【概要欄追記用】
+ご視聴ありがとうございました！
+${chapters ? "\n【チャプター】\n"+chapters+"\n" : ""}
+次回配信：${next}
+
+【お礼投稿用】
+「${title}」ありがとうございました！
+コメント・高評価うれしかったです。
+次回は${next}、また会いましょう！`;
+}
+
 /* ---------- ライブオーバーレイ ---------- */
 const OV_COLORS = {sakura:"#ff5c8a", neon:"#37d5e8", gold:"#f5c542", cyber:"#a6ff5e", simple:"#ffffff"};
 function genOverlayUrl(){
@@ -972,7 +1136,10 @@ function genOverlayUrl(){
   });
   const vid = document.getElementById("ov-video").value.trim();
   if(vid) q.set("video", parseVideoId(vid));
-  document.getElementById("ov-url").textContent = location.origin + location.pathname + "?" + q.toString();
+  const url = location.origin + location.pathname + "?" + q.toString();
+  document.getElementById("ov-url").textContent = url;
+  const frame = document.getElementById("ov-preview");
+  if(frame && frame.src !== url) frame.src = url;
 }
 function copyStandbyUrl(){
   const themes = ["neon","sakura","gold","cyber"];

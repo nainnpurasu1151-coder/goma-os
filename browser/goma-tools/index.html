@@ -101,6 +101,21 @@
   body.comment-only footer,body.comment-only .card:not(:last-child){display:none}
   body.comment-only .card{background:transparent;border:0}
   body.comment-only .card h2{display:none}
+
+  /* live overlay (OBS) */
+  body.overlay{background:transparent;overflow:hidden}
+  .ov-frame{position:fixed;inset:18px;border:6px solid;border-radius:36px;pointer-events:none}
+  .ov-top{position:fixed;top:44px;left:52px;display:flex;gap:18px;align-items:center}
+  .ov-name{font-size:44px;font-weight:900;color:#fff;padding:8px 34px;border-radius:999px}
+  .ov-clock{font-size:44px;font-weight:900;color:#fff;text-shadow:0 3px 14px rgba(0,0,0,.65)}
+  .ov-goal{position:fixed;left:52px;bottom:48px;width:560px}
+  .ov-comments{position:fixed;right:52px;bottom:48px;width:460px;display:flex;flex-direction:column;gap:10px;justify-content:flex-end}
+  .ov-standby{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;color:#fff;text-align:center;overflow:hidden}
+  .ov-blob{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;animation:float 9s ease-in-out infinite alternate}
+  @keyframes float{from{transform:translateY(-40px)}to{transform:translateY(50px)}}
+  .ov-standby .scene{font-size:64px;font-weight:800;z-index:1}
+  .ov-standby .title{font-size:130px;font-weight:900;z-index:1;text-shadow:0 6px 30px rgba(0,0,0,.45)}
+  .ov-standby .count{font-size:84px;font-weight:900;z-index:1;color:#ffe9a8}
 </style>
 </head>
 <body>
@@ -130,6 +145,36 @@
 <!-- ============ 配信者 ============ -->
 <section class="pack" id="pack-stream">
   <div class="grid">
+    <div class="card">
+      <h2>ライブオーバーレイ（OBS用URL）<span class="tag free">無料</span></h2>
+      <p class="desc">名前プレート・時計・目標バー・コメント欄を1つのURLにまとめて、OBSのブラウザソース（1920×1080）に貼るだけで配信画面にそのまま適用できます。</p>
+      <label>名前</label>
+      <input type="text" id="ov-name" value="ごま" oninput="genOverlayUrl()">
+      <label>テーマ</label>
+      <select id="ov-theme" onchange="genOverlayUrl()">
+        <option value="sakura">桜ピンク（無料）</option>
+        <option value="neon">ネオン（無料）</option>
+        <option value="gold" data-pro="1">ゴールド（Pro）</option>
+        <option value="cyber" data-pro="1">サイバー（Pro）</option>
+      </select>
+      <div class="row">
+        <div><label>目標ラベル</label><input type="text" id="ov-label" value="登録者数" oninput="genOverlayUrl()"></div>
+        <div><label>現在</label><input type="number" id="ov-cur" value="820" oninput="genOverlayUrl()"></div>
+        <div><label>目標</label><input type="number" id="ov-max" value="1000" oninput="genOverlayUrl()"></div>
+      </div>
+      <label>コメント欄</label>
+      <select id="ov-comments" onchange="genOverlayUrl()">
+        <option value="demo">デモコメント表示（見た目確認用）</option>
+        <option value="none">表示しない</option>
+        <option value="real">実コメント（APIキー設定済みの環境で配信URL指定）</option>
+      </select>
+      <label>配信URL（実コメント用）</label>
+      <input type="text" id="ov-video" placeholder="https://www.youtube.com/watch?v=..." oninput="genOverlayUrl()">
+      <div class="urlbox" id="ov-url"></div>
+      <button class="act" onclick="copyText(document.getElementById('ov-url').textContent)">OBS用URLをコピー</button>
+      <button class="sub" onclick="window.open(document.getElementById('ov-url').textContent,'_blank')">プレビューを開く</button>
+    </div>
+
     <div class="card">
       <h2>OBSウィジェット生成<span class="tag free">無料</span></h2>
       <p class="desc">時計や目標バーのURLを作って、OBSのブラウザソースに貼るだけ。</p>
@@ -201,6 +246,7 @@
       <button class="act" onclick="downloadCanvas('y-canvas','standby.png')">PNGをダウンロード</button>
       <div class="urlbox" id="y-url"></div>
       <button class="sub" onclick="copyText(document.getElementById('y-url').textContent)">カウントダウンOBS用URLをコピー</button>
+      <button class="sub" onclick="copyStandbyUrl()">アニメーション画面OBS用URLをコピー</button>
     </div>
 
     <div class="card">
@@ -439,7 +485,7 @@ function applyPro(){
   });
   document.getElementById("prostatus").textContent = isPro ? "Pro有効" : "無料版";
   renderWidgetPreview(); drawMenu(); drawNotice(); drawThumb(); drawStandby(); genChatCss();
-  drawSchedule(); drawOverlay();
+  drawSchedule(); drawOverlay(); genOverlayUrl();
 }
 function unlockPro(){
   const v = document.getElementById("procode").value.trim();
@@ -872,12 +918,12 @@ function parseVideoId(v){
   const m = v.match(/(?:v=|youtu\.be\/|live\/)([\w-]{6,})/);
   return m ? m[1] : v;
 }
-async function toggleComments(){
-  const btn = document.getElementById("c-connect");
-  const status = document.getElementById("c-status");
+async function toggleComments(keyArg, vidArg){
+  const btn = document.getElementById("c-connect") || {textContent:""};
+  const status = document.getElementById("c-status") || {textContent:""};
   if(cmtTimer){ clearTimeout(cmtTimer); cmtTimer = null; btn.textContent = "コメント取得を開始"; status.textContent = "停止しました"; return; }
-  const key = document.getElementById("c-key").value.trim();
-  const vid = parseVideoId(document.getElementById("c-video").value);
+  const key = keyArg || document.getElementById("c-key").value.trim();
+  const vid = vidArg || parseVideoId(document.getElementById("c-video").value);
   if(!key || !vid){ status.textContent = "APIキーと配信URLを入れてください"; return; }
   store.set("goma-yt-key", key);
   status.textContent = "接続中…";
@@ -911,9 +957,75 @@ async function toggleComments(){
   poll();
 }
 
+
+/* ---------- ライブオーバーレイ ---------- */
+const OV_COLORS = {sakura:"#ff5c8a", neon:"#37d5e8", gold:"#f5c542", cyber:"#a6ff5e", simple:"#ffffff"};
+function genOverlayUrl(){
+  const q = new URLSearchParams({
+    overlay:"1",
+    name:document.getElementById("ov-name").value,
+    theme:document.getElementById("ov-theme").value,
+    label:document.getElementById("ov-label").value,
+    cur:document.getElementById("ov-cur").value,
+    max:document.getElementById("ov-max").value,
+    comments:document.getElementById("ov-comments").value
+  });
+  const vid = document.getElementById("ov-video").value.trim();
+  if(vid) q.set("video", parseVideoId(vid));
+  document.getElementById("ov-url").textContent = location.origin + location.pathname + "?" + q.toString();
+}
+function copyStandbyUrl(){
+  const themes = ["neon","sakura","gold","cyber"];
+  const q = new URLSearchParams({widget:"standby",
+    scene:document.getElementById("y-scene").value,
+    title:document.getElementById("y-title").value,
+    at:document.getElementById("y-time").value,
+    theme:themes[+document.getElementById("y-theme").value]||"neon"});
+  copyText(location.origin + location.pathname + "?" + q.toString());
+}
+function renderOverlay(q){
+  document.body.classList.add("overlay");
+  const theme = q.get("theme")||"sakura";
+  const color = OV_COLORS[theme]||"#ff5c8a";
+  const name = q.get("name")||"";
+  const label = q.get("label")||"", cur = q.get("cur")||0, max = q.get("max")||100;
+  document.getElementById("app").innerHTML =
+    `<div class="ov-frame" style="border-color:${color}"></div>`+
+    `<div class="ov-top">${name?`<div class="ov-name" style="background:${color}">${name}</div>`:""}`+
+    `<div class="ov-clock" data-clock>--:--:--</div></div>`+
+    (label?`<div class="ov-goal">${widgetHTML("goal",theme,label,cur,max)}</div>`:"")+
+    `<div class="ov-comments feed-bubble" id="c-feed"></div>`;
+  tickClocks();
+  const mode = q.get("comments")||"none";
+  if(mode === "demo"){
+    const demo = [["さくら","こんばんは！"],["たろう","今日も楽しみ"],["みかん","スパチャ投げました！",1],["ゆき","初見です、よろしく！"]];
+    let i = 0;
+    const push = ()=>{ const d = demo[i++ % demo.length]; addComment(d[0], d[1], "", d[2]); };
+    push(); push(); setInterval(push, 3500);
+  }else if(mode === "real" && q.get("video")){
+    const key = store.get("goma-yt-key");
+    if(key) toggleComments(key, q.get("video"));
+  }
+}
+function renderStandby(q){
+  document.body.classList.add("overlay");
+  const theme = q.get("theme")||"neon";
+  const color = OV_COLORS[theme]||"#37d5e8";
+  document.getElementById("app").innerHTML =
+    `<div class="ov-standby" style="background:linear-gradient(135deg,#14161f,#232038)">`+
+    `<div class="ov-blob" style="width:560px;height:560px;background:${color};top:-140px;left:-100px"></div>`+
+    `<div class="ov-blob" style="width:460px;height:460px;background:${color};bottom:-160px;right:-80px;animation-delay:-4s"></div>`+
+    `<div class="scene">${q.get("scene")||"まもなく開始"}</div>`+
+    `<div class="title">${q.get("title")||""}</div>`+
+    `<div class="count" data-countdown="${q.get("at")||""}">--:--</div></div>`;
+  tickClocks();
+}
+
 /* ---------- Widget-only mode (OBS) ---------- */
 (function(){
   const q = new URLSearchParams(location.search);
+  if(q.has("overlay")){ renderOverlay(q); return; }
+  if(q.get("widget") === "standby"){ renderStandby(q); return; }
   if(q.has("widget")){
     document.body.classList.add("widget");
     document.getElementById("app").innerHTML =

@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- ごまYouTubeライト v4 (2027-01-02) playlist: direct videoseries iframe -->
 <html lang="ja">
 <head>
 <meta charset="utf-8">
@@ -50,7 +51,7 @@ h2{font-size:17px;margin:16px 0 10px}
 </head>
 <body>
 <header><div class="bar">
-<div class="logo" id="logo">ごま<span>YouTube</span>ライト</div>
+<div class="logo" id="logo">ごま<span>YouTube</span>ライト <small style="color:#888;font-size:11px;font-weight:400">v4</small></div>
 <form id="searchform">
 <input type="search" id="q" placeholder="検索 / 動画URL・プレイリストURLを貼り付け" autocomplete="off">
 <button type="submit">検索</button>
@@ -213,7 +214,7 @@ box.style.display="block";
 $("queuetitle").textContent=state.queueTitle||"プレイリスト";
 $("queuenote").textContent=state.queue.length?
 (state.queue.length+"本 ・ "+(state.queueIndex+1)+"本目を再生中"):
-"キューは再生開始後に取得します";
+"キューを取得中です（取れなくても自動で次へ進みます）";
 $("queuelist").innerHTML=state.queue.map(function(v,i){return rowHtml(v,i,i===state.queueIndex)}).join("");
 bindClicks($("queuelist"),function(id,idx){
 if(state.nativePlaylist&&player&&player.playVideoAt){
@@ -307,46 +308,62 @@ document.head.appendChild(s);
 function applyQuality(){
 try{if(player&&player.setPlaybackQuality)player.setPlaybackQuality(state.quality)}catch(e){}
 }
-function createPlayer(videoId,playlistId,onReady){
-ensureApi(function(){
-if(player&&player.destroy){try{player.destroy()}catch(e){}player=null}
-$("playerbox").innerHTML='<div id="player"></div>';
-var vars={autoplay:1,rel:0,playsinline:1};
-if(playlistId){vars.listType="playlist";vars.list=playlistId;vars.autoplay=0}
-player=new YT.Player("player",{
-/* playlist playback is unreliable on the nocookie host; single videos
-   already worked there, so only playlists use the normal host */
-host:playlistId?"https://www.youtube.com":"https://www.youtube-nocookie.com",
-videoId:videoId||undefined,
-playerVars:vars,
-events:{
-onReady:function(){applyQuality();if(onReady)onReady()},
-onStateChange:function(e){
-if(e.data===YT.PlayerState.PLAYING){applyQuality();onPlaying()}
-if(e.data===YT.PlayerState.ENDED)onEnded();
+var diag=false,lastState=null,lastError=null;
+var STATE_NAME={"-1":"未開始","0":"終了","1":"再生中","2":"一時停止","3":"読み込み中","5":"待機中"};
+var ERROR_NAME={"2":"パラメータ不正","5":"プレイヤー内部エラー","100":"動画が見つからない/非公開","101":"埋め込み再生不可","150":"埋め込み再生不可","153":"プレイヤー設定エラー（Referer等）"};
+function diagStatus(msg){if(diag)status(msg)}
+function playerEvents(onReady){
+return{
+onReady:function(){
+diagStatus("プレイヤー準備完了。再生開始を待っています…");
+applyQuality();applyNativeToggles();
+if(onReady)onReady();
 },
-onError:function(){
-status("この動画は再生できませんでした"+(state.auto?"。次へ進みます":""),true);
+onStateChange:function(e){
+lastState=e.data;
+if(e.data===YT.PlayerState.PLAYING){applyQuality();onPlaying()}
+else{
+diagStatus("プレイヤー状態: "+(STATE_NAME[String(e.data)]||e.data)+" ("+e.data+")");
+if(e.data===YT.PlayerState.ENDED)onEnded();
+}
+},
+onError:function(e){
+lastError=e.data;
+var code=e.data;
+status("再生エラー "+code+"（"+(ERROR_NAME[String(code)]||"不明")+"）"+
+(state.auto&&(code===100||code===101||code===150)?"。次へ進みます":""),true);
 if(!state.auto)return;
+if(code!==100&&code!==101&&code!==150)return;
 setTimeout(function(){
 if(state.nativePlaylist&&player&&player.nextVideo)player.nextVideo();
 else if(state.queue.length)stepQueue(1,true);
 },1500);
 }
+};
 }
+function createPlayer(videoId,onReady){
+ensureApi(function(){
+if(player&&player.destroy){try{player.destroy()}catch(e){}player=null}
+$("playerbox").innerHTML='<div id="player"></div>';
+player=new YT.Player("player",{
+host:"https://www.youtube-nocookie.com",
+videoId:videoId,
+playerVars:{autoplay:1,rel:0,playsinline:1},
+events:playerEvents(onReady)
 });
 });
 }
 var nativeStopAfterEnd=false,pendingStartId=null,nativeWatchdog=null;
 function onPlaying(){
-if(!state.nativePlaylist||!player)return;
+if(!state.nativePlaylist||!player){diag=false;status("");return}
+var stopped=false;
 if(nativeStopAfterEnd){
-nativeStopAfterEnd=false;
+nativeStopAfterEnd=false;stopped=true;
 try{player.pauseVideo()}catch(e){}
-status("自動再生オフのため次の動画で止めました");
 }
 if(nativeWatchdog){clearTimeout(nativeWatchdog);nativeWatchdog=null}
-status("");
+diag=false;
+status(stopped?"自動再生オフのため次の動画で止めました":"");
 var idx=-1,data=null;
 try{idx=player.getPlaylistIndex?player.getPlaylistIndex():-1}catch(e){}
 try{data=player.getVideoData?player.getVideoData():null}catch(e){}
@@ -379,7 +396,7 @@ if(player&&apiReady&&!state.nativePlaylist&&player.loadVideoById&&document.getEl
 player.loadVideoById({videoId:v.id,suggestedQuality:state.quality});
 }else{
 state.nativePlaylist=false;
-createPlayer(v.id,null,null);
+createPlayer(v.id,null);
 }
 loadRelated(v);
 if(!v.title)fillTitle(v);
@@ -437,54 +454,95 @@ playVideo(nx,{clearQueue:true});
 }
 function loadPlaylist(pid,startVideoId){
 state.playlistId=pid;state.queue=[];state.queueIndex=-1;state.nativePlaylist=false;
-status("プレイリストを読み込み中…");
+state.queueTitle="プレイリスト";
+/* Show the play facade immediately; metadata is fetched in parallel
+   only to fill in the title/thumbnail. Playback never waits on Piped. */
+showPlaylistFacade(pid,startVideoId);
 piped("/playlists/"+encodeURIComponent(pid),function(j){return j&&typeof j.name==="string"})
 .then(function(j){
-status("");
+if(state.playlistId!==pid)return;
 state.queueTitle=j.name+(j.videos?"（"+j.videos+"本）":"");
-/* measured 2027-01-02: Piped returns playlist metadata but
-   relatedStreams is always [] on the live instances, so items is
-   normally empty and the queue comes from the official player */
+if($("facade"))$("nowtitle").textContent=state.queueTitle;
 var items=(j.relatedStreams||[]).map(norm).filter(Boolean);
-showPlaylistFacade(pid,j,items,startVideoId);
-},function(){
-status("プレイリスト名は取得できませんでしたが、再生ボタンでそのまま再生できます。");
-state.queueTitle="プレイリスト";
-showPlaylistFacade(pid,{},[],startVideoId);
-});
+if(items.length&&!state.queue.length){state.queue=items}
+renderQueue();
+var img=$("facade")?$("facade").querySelector("img"):null;
+if(img&&j.thumbnailUrl)img.src=j.thumbnailUrl;
+},function(){/* title stays generic; playback is unaffected */});
 }
-function showPlaylistFacade(pid,meta,items,startVideoId){
+function showPlaylistFacade(pid,startVideoId){
 $("watch").style.display="block";
 $("nowtitle").textContent=state.queueTitle||"プレイリスト";
-$("nowmeta").textContent=meta.uploader||"";
+$("nowmeta").textContent="";
 state.related=[];renderRelated();
-if(items.length){
-state.queue=items;
-var idx=0;
-if(startVideoId){for(var i=0;i<items.length;i++)if(items[i].id===startVideoId)idx=i}
 renderQueue();
-playQueueAt(idx);
-return;
-}
-/* Piped returns no playlist items (measured): get the ID list from the
-official player. First cuePlaylist and poll getPlaylist() briefly; if
-the IDs arrive we control the queue ourselves (shuffle/repeat/auto
-toggles all work). If they do not, loadPlaylist() starts native
-playback, which auto-advances on its own, and we keep polling only to
-fill in the queue display. Either way playback actually starts. */
-renderQueue();
-var firstThumb=meta.thumbnailUrl||"";
-$("playerbox").innerHTML='<div id="facade">'+(firstThumb?'<img src="'+esc(firstThumb)+'" alt="">':"")+
+$("playerbox").innerHTML='<div id="facade">'+
+'<img src="https://i.ytimg.com/vi/'+esc(startVideoId||"")+'/mqdefault.jpg" alt="" onerror="this.remove()">'+
 '<button class="play" type="button">▶ プレイリストを再生</button></div>';
-$("facade").onclick=function(){
-status("プレイリストを読み込み中…");
-pendingStartId=startVideoId||null;
-createPlayer(null,pid,function(){
-try{player.cuePlaylist({listType:"playlist",list:pid,index:0})}catch(e){}
-pollPlaylistIds(pid,0);
-});
-};
+if(!startVideoId){var im=$("facade").querySelector("img");if(im)im.remove()}
+$("facade").onclick=function(){startPlaylistPlayback(pid,startVideoId)};
 window.scrollTo(0,0);
+}
+/* v4: build the embed iframe directly (videoseries) and wrap it with
+   the IFrame API. The previous YT.Player({playerVars:{listType...}})
+   + cuePlaylist/loadPlaylist path never started playback in a real
+   browser (black screen). A direct iframe also carries the page
+   Referer, which videoseries needs (error 153 without it). */
+function startPlaylistPlayback(pid,startVideoId){
+state.nativePlaylist=true;
+pendingStartId=startVideoId||null;
+diag=true;lastState=null;lastError=null;
+status("プレイリストを読み込み中…");
+renderQueue();
+var origin=/^https?:/.test(location.origin)?"&origin="+encodeURIComponent(location.origin):"";
+var src=startVideoId?
+"https://www.youtube.com/embed/"+encodeURIComponent(startVideoId)+"?list="+encodeURIComponent(pid):
+"https://www.youtube.com/embed/videoseries?list="+encodeURIComponent(pid);
+src+="&autoplay=1&enablejsapi=1&rel=0&playsinline=1"+origin;
+var inserted=false,wrapped=false;
+function insert(wrap){
+if(state.playlistId!==pid)return;
+if(!inserted){
+inserted=true;
+if(player&&player.destroy){try{player.destroy()}catch(e){}player=null}
+var box=$("playerbox");
+box.innerHTML="";
+var f=document.createElement("iframe");
+f.id="player";
+f.src=src;
+f.allow="autoplay; encrypted-media; picture-in-picture; fullscreen";
+f.setAttribute("allowfullscreen","");
+f.referrerPolicy="strict-origin-when-cross-origin";
+box.appendChild(f);
+diagStatus("プレイヤーを読み込み中…");
+}
+if(wrap&&!wrapped&&window.YT&&YT.Player){
+wrapped=true;
+try{
+player=new YT.Player($("player"),{events:playerEvents(function(){
+pollNativeQueue(pid,0);
+})});
+}catch(e){
+status("プレイヤー制御の接続に失敗しました（自動再生はそのまま進みます）",true);
+}
+}
+}
+ensureApi(function(){insert(true)});
+/* If the IFrame API script itself is blocked/slow, still play:
+   the bare iframe autoplays and auto-advances natively. */
+setTimeout(function(){insert(false)},4000);
+if(nativeWatchdog)clearTimeout(nativeWatchdog);
+nativeWatchdog=setTimeout(function(){
+nativeWatchdog=null;
+if(!state.nativePlaylist||state.playlistId!==pid)return;
+var st=null;
+try{st=player&&player.getPlayerState?player.getPlayerState():null}catch(e){}
+if(st!==1&&st!==3){
+try{if(player&&player.playVideo)player.playVideo()}catch(e){}
+status("再生が始まっていません（状態: "+(st==null?"取得不可":(STATE_NAME[String(st)]||st)+" ("+st+")")+
+(lastError!=null?" / エラー "+lastError:"")+"）。プレイヤーの▶ボタンを押してみてください。",true);
+}
+},9000);
 }
 function playlistIds(){
 try{
@@ -493,47 +551,12 @@ return(ids&&ids.length)?ids:null;
 }catch(e){return null}
 }
 function setQueueFromIds(ids){
+var known={};
+state.queue.forEach(function(v){if(v.title&&v.title.indexOf("動画 ")!==0)known[v.id]=v});
 state.queue=ids.map(function(id,i){
-var old=state.queue[i];
-return{id:id,title:(old&&old.id===id&&old.title)?old.title:"動画 "+(i+1),uploader:(old&&old.id===id)?old.uploader||"":""};
+var old=known[id];
+return{id:id,title:old?old.title:"動画 "+(i+1),uploader:old?old.uploader||"":""};
 });
-}
-function pollPlaylistIds(pid,tries){
-if(state.playlistId!==pid)return;
-var ids=playlistIds();
-if(ids){
-setQueueFromIds(ids);
-state.nativePlaylist=false;
-var idx=0;
-if(pendingStartId){var k=ids.indexOf(pendingStartId);if(k>=0)idx=k;pendingStartId=null}
-status("");
-playQueueAt(idx);
-fillQueueTitles(0);
-return;
-}
-if(tries<5){setTimeout(function(){pollPlaylistIds(pid,tries+1)},400);return}
-startNativePlaylist(pid);
-}
-function startNativePlaylist(pid){
-state.nativePlaylist=true;
-status("再生を開始しています…");
-try{player.loadPlaylist({listType:"playlist",list:pid,index:0})}catch(e){}
-applyNativeToggles();
-renderQueue();
-pollNativeQueue(pid,0);
-/* watchdog: if nothing is playing after 8s, nudge once and tell the
-   user the player's own play button is the fallback */
-if(nativeWatchdog)clearTimeout(nativeWatchdog);
-nativeWatchdog=setTimeout(function(){
-nativeWatchdog=null;
-if(!state.nativePlaylist||state.playlistId!==pid)return;
-var st=-1;
-try{st=player.getPlayerState()}catch(e){}
-if(st!==1&&st!==3){
-try{player.playVideo()}catch(e){}
-status("再生が始まらない場合は、プレイヤーの▶ボタンを押してください。",true);
-}
-},8000);
 }
 function pollNativeQueue(pid,tries){
 if(!state.nativePlaylist||state.playlistId!==pid)return;
@@ -542,13 +565,10 @@ if(ids){
 setQueueFromIds(ids);
 renderQueue();
 fillQueueTitles(0);
-if(pendingStartId){
-var k=ids.indexOf(pendingStartId);pendingStartId=null;
-if(k>0&&player.playVideoAt){try{player.playVideoAt(k)}catch(e){}}
-}
 return;
 }
-if(tries<20)setTimeout(function(){pollNativeQueue(pid,tries+1)},500);
+if(tries<40)setTimeout(function(){pollNativeQueue(pid,tries+1)},500);
+else renderQueue(); /* queue display is best-effort; native autoplay continues */
 }
 function applyNativeToggles(){
 if(!state.nativePlaylist||!player)return;

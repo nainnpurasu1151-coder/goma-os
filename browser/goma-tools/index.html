@@ -106,12 +106,12 @@
 
   /* live overlay (OBS) */
   body.overlay{background:transparent;overflow:hidden}
-  .ov-frame{position:fixed;inset:18px;border:6px solid;border-radius:36px;pointer-events:none}
-  .ov-top{position:fixed;top:44px;left:52px;display:flex;gap:18px;align-items:center}
+  .ov-frame{position:absolute;inset:18px;border:6px solid;border-radius:36px;pointer-events:none}
+  .ov-top{position:absolute;top:44px;left:52px;display:flex;gap:18px;align-items:center}
   .ov-name{font-size:44px;font-weight:900;color:#fff;padding:8px 34px;border-radius:999px}
   .ov-clock{font-size:44px;font-weight:900;color:#fff;text-shadow:0 3px 14px rgba(0,0,0,.65)}
-  .ov-goal{position:fixed;left:52px;bottom:48px;width:560px;background:rgba(10,10,18,.45);border-radius:20px;padding:16px 22px}
-  .ov-comments{position:fixed;right:52px;bottom:48px;width:460px;display:flex;flex-direction:column;gap:10px;justify-content:flex-end}
+  .ov-goal{position:absolute;left:52px;bottom:48px;width:560px;background:rgba(10,10,18,.45);border-radius:20px;padding:16px 22px}
+  .ov-comments{position:absolute;right:52px;bottom:48px;width:460px;display:flex;flex-direction:column;gap:10px;justify-content:flex-end}
   .ov-standby{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;color:#fff;text-align:center;overflow:hidden}
   .ov-blob{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;animation:float 9s ease-in-out infinite alternate}
   @keyframes float{from{transform:translateY(-40px)}to{transform:translateY(50px)}}
@@ -1139,7 +1139,8 @@ function genOverlayUrl(){
   const url = location.origin + location.pathname + "?" + q.toString();
   document.getElementById("ov-url").textContent = url;
   const frame = document.getElementById("ov-preview");
-  if(frame && frame.src !== url) frame.src = url;
+  const purl = url + "&preview=1";
+  if(frame && frame.src !== purl) frame.src = purl;
 }
 function copyStandbyUrl(){
   const themes = ["neon","sakura","gold","cyber"];
@@ -1156,12 +1157,17 @@ function renderOverlay(q){
   const color = OV_COLORS[theme]||"#ff5c8a";
   const name = q.get("name")||"";
   const label = q.get("label")||"", cur = q.get("cur")||0, max = q.get("max")||100;
+  const preview = q.get("preview") === "1";
+  const stageStyle = preview
+    ? `position:absolute;top:0;left:0;width:1920px;height:1080px;transform-origin:top left;transform:scale(${window.innerWidth/1920})`
+    : "position:fixed;inset:0";
   document.getElementById("app").innerHTML =
+    `<div style="${stageStyle}">`+
     `<div class="ov-frame" style="border-color:${color}"></div>`+
     `<div class="ov-top">${name?`<div class="ov-name" style="background:${color}">${name}</div>`:""}`+
     `<div class="ov-clock" data-clock>--:--:--</div></div>`+
     (label?`<div class="ov-goal">${widgetHTML("goal",theme,label,cur,max)}</div>`:"")+
-    `<div class="ov-comments feed-bubble" id="c-feed"></div>`;
+    `<div class="ov-comments feed-bubble" id="c-feed"></div></div>`;
   tickClocks();
   const mode = q.get("comments")||"none";
   if(mode === "demo"){

@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- goma-tools v3 -->
+<title>ごまツールズ | クリエイター向けWebツール集</title>
+<style>
+  :root{
+    --bg:#0e1016; --panel:#171a24; --panel2:#1e2230; --line:#2a2f42;
+    --text:#f2f3f8; --muted:#9aa1b5; --gold:#f5c542; --pink:#ff5c8a; --cyan:#37d5e8;
+    --radius:16px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1000px 500px at 80% -10%,#2a2140 0%,var(--bg) 55%);color:var(--text);
+       font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;line-height:1.6}
+  header{max-width:1080px;margin:0 auto;padding:44px 20px 8px}
+  .logo{font-size:15px;letter-spacing:.35em;color:var(--gold);font-weight:700}
+  h1{font-size:clamp(28px,5vw,44px);margin:8px 0 6px;line-height:1.25}
+  h1 .grad{background:linear-gradient(90deg,var(--gold),var(--pink));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .lead{color:var(--muted);max-width:680px;margin:0}
+  .probar{max-width:1080px;margin:22px auto 0;padding:0 20px}
+  .probar-in{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:linear-gradient(90deg,rgba(245,197,66,.14),rgba(255,92,138,.14));
+            border:1px solid rgba(245,197,66,.45);border-radius:var(--radius);padding:14px 18px}
+  .probar b{color:var(--gold)}
+  .probar input{background:#0b0d13;border:1px solid var(--line);border-radius:10px;color:var(--text);padding:9px 12px;font-size:15px}
+  nav{max-width:1080px;margin:26px auto 0;padding:0 20px;display:flex;gap:8px;flex-wrap:wrap}
+  nav button{background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:999px;
+             padding:9px 18px;font-size:15px;cursor:pointer;font-weight:600}
+  nav button.on{background:var(--text);color:#11131c;border-color:var(--text)}
+  main{max-width:1080px;margin:0 auto;padding:20px 20px 70px}
+  .pack{display:none}
+
+  nav input{display:none}
+  nav label{background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:999px;
+             padding:9px 18px;font-size:15px;cursor:pointer;font-weight:600;margin:0}
+  body:has(#tab-ytlive:checked) label[for="tab-ytlive"],
+  body:has(#tab-design:checked) label[for="tab-design"],
+  body:has(#tab-comment:checked) label[for="tab-comment"],
+  body:has(#tab-stream:checked) label[for="tab-stream"],
+  body:has(#tab-thumb:checked) label[for="tab-thumb"]{background:var(--text);color:#11131c;border-color:var(--text)}
+  body:has(#tab-ytlive:checked) #pack-ytlive,
+  body:has(#tab-design:checked) #pack-design,
+  body:has(#tab-comment:checked) #pack-comment,
+  body:has(#tab-stream:checked) #pack-stream,
+  body:has(#tab-thumb:checked) #pack-thumb{display:block}
+  .pack.on{display:block}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
+  .card h2{margin:0 0 4px;font-size:20px}
+  .card p.desc{margin:0 0 16px;color:var(--muted);font-size:14px}
+  label{display:block;font-size:13px;color:var(--muted);margin:12px 0 4px;font-weight:600}
+  input[type=text],input[type=number],textarea,select{width:100%;background:#0b0d13;border:1px solid var(--line);
+    border-radius:10px;color:var(--text);padding:10px 12px;font-size:15px;font-family:inherit}
+  textarea{min-height:96px;resize:vertical}
+  .row{display:flex;gap:10px}
+  .row>div{flex:1}
+  button.act{margin-top:16px;background:linear-gradient(90deg,var(--gold),var(--pink));border:0;color:#191019;
+    font-weight:800;font-size:15px;border-radius:12px;padding:12px 20px;cursor:pointer;width:100%}
+  button.sub{margin-top:10px;background:var(--panel2);border:1px solid var(--line);color:var(--text);
+    font-weight:700;font-size:14px;border-radius:12px;padding:10px 16px;cursor:pointer;width:100%}
+  .preview{margin-top:16px;border-radius:12px;min-height:120px;display:flex;align-items:center;justify-content:center;
+    background:repeating-conic-gradient(#232636 0% 25%,#1a1d2b 0% 50%) 0 0/24px 24px;padding:18px;overflow:hidden}
+  canvas.thumb{width:100%;height:auto;border-radius:12px;margin-top:16px;display:block;background:#000}
+  .urlbox{margin-top:12px;background:#0b0d13;border:1px dashed var(--line);border-radius:10px;padding:10px 12px;
+    font-size:12px;word-break:break-all;color:var(--cyan)}
+  .result{font-size:30px;font-weight:800;text-align:center;min-height:48px;margin-top:14px;color:var(--gold)}
+  .tag{display:inline-block;font-size:11px;font-weight:800;border-radius:999px;padding:2px 9px;vertical-align:2px;margin-left:8px}
+  .tag.free{background:#1d3a2a;color:#5eeaa0}
+  .tag.pro{background:linear-gradient(90deg,var(--gold),var(--pink));color:#191019}
+  footer{max-width:1080px;margin:0 auto;padding:0 20px 50px;color:var(--muted);font-size:13px}
+  /* OBS widget rendering */
+  body.widget{background:transparent}
+  .w-clock{font-weight:800;font-size:56px;letter-spacing:.04em;text-shadow:0 2px 14px rgba(0,0,0,.45);white-space:nowrap}
+  .w-goal{width:min(640px,92vw);font-weight:800}
+  .w-goal .lab{display:flex;justify-content:space-between;font-size:24px;text-shadow:0 2px 10px rgba(0,0,0,.5);margin-bottom:8px}
+  .w-bar{height:30px;border-radius:999px;background:rgba(255,255,255,.22);overflow:hidden;box-shadow:inset 0 0 0 2px rgba(255,255,255,.35)}
+  .w-fill{height:100%;border-radius:999px;transition:width .6s}
+  .theme-simple{color:#fff}.theme-simple .w-fill{background:#fff}
+  .theme-neon{color:#37d5e8}.theme-neon .w-fill{background:linear-gradient(90deg,#37d5e8,#7c5cff)}
+  .theme-sakura{color:#ffd7e6}.theme-sakura .w-fill{background:linear-gradient(90deg,#ff8fb8,#ff5c8a)}
+  .theme-gold{color:#f5c542}.theme-gold .w-fill{background:linear-gradient(90deg,#f5c542,#ff8a3d)}
+  .theme-cyber{color:#a6ff5e}.theme-cyber .w-fill{background:linear-gradient(90deg,#a6ff5e,#37d5e8)}
+  /* comment feed */
+  #c-feed{display:flex;flex-direction:column;gap:10px;max-height:560px;overflow:hidden;justify-content:flex-end;min-height:300px}
+  .cmt{display:flex;gap:10px;align-items:flex-start;animation:cmtin .35s ease}
+  @keyframes cmtin{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+  .cmt img{width:40px;height:40px;border-radius:50%;flex:none;background:#333}
+  .cmt .who{font-size:13px;font-weight:800;color:var(--muted)}
+  .cmt .msg{font-size:17px;font-weight:600;word-break:break-word}
+  .feed-bubble .cmt{background:rgba(255,255,255,.94);color:#1c1c22;border-radius:16px;padding:10px 14px}
+  .feed-bubble .who{color:#ff5c8a}
+  .feed-simple .cmt{color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.8)}
+  .feed-neon .cmt{background:rgba(8,20,28,.85);border:1px solid #37d5e8;border-radius:12px;padding:10px 14px;color:#dff9ff}
+  .feed-neon .who{color:#37d5e8}
+  .feed-sakura .cmt{background:rgba(255,240,246,.95);border:2px solid #ffb7d1;border-radius:20px;padding:10px 14px;color:#4a2436}
+  .feed-sakura .who{color:#ff5c8a}
+  .cmt.super{background:linear-gradient(90deg,#f5c542,#ff8a3d)!important;color:#241a05!important}
+  .cmt.super .who{color:#5c3d05!important}
+  body.comment-only{background:transparent}
+  body.comment-only header,body.comment-only .probar,body.comment-only nav,
+  body.comment-only footer,body.comment-only .card:not(:last-child){display:none}
+  body.comment-only .card{background:transparent;border:0}
+  body.comment-only .card h2{display:none}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+  <div class="logo">GOMA TOOLS</div>
+  <h1>クリエイターの面倒を、<span class="grad">1つの月額</span>で全部片づける。</h1>
+  <p class="lead">YouTubeライブ配信者向けのWebツール集。配信準備・画面デザイン・コメント表示まで全部入り。インストール不要、ブラウザで開いてすぐ使えます。無料版は基本機能、Proは全テーマ＋毎月の新デザイン追加。</p>
+</header>
+
+<div class="probar"><div class="probar-in">
+  <span><b>Pro</b> 解除コード（FANBOX支援者限定投稿に毎月掲載）</span>
+  <input id="procode" type="text" placeholder="コードを入力" autocomplete="off">
+  <button class="sub" style="width:auto;margin:0" onclick="unlockPro()">解除する</button>
+  <span id="prostatus" style="color:var(--muted);font-size:14px"></span>
+</div></div>
+
+<nav id="tabs">
+  <input type="radio" name="pack" id="tab-ytlive" checked><label for="tab-ytlive">配信準備</label>
+  <input type="radio" name="pack" id="tab-design"><label for="tab-design">画面デザイン</label>
+  <input type="radio" name="pack" id="tab-comment"><label for="tab-comment">コメント表示</label>
+  <input type="radio" name="pack" id="tab-stream"><label for="tab-stream">配信中ツール</label>
+  <input type="radio" name="pack" id="tab-thumb"><label for="tab-thumb">サムネイル</label>
+</nav>
+
+<main>
+<!-- ============ 配信者 ============ -->
+<section class="pack" id="pack-stream">
+  <div class="grid">
+    <div class="card">
+      <h2>OBSウィジェット生成<span class="tag free">無料</span></h2>
+      <p class="desc">時計や目標バーのURLを作って、OBSのブラウザソースに貼るだけ。</p>
+      <label>種類</label>
+      <select id="w-type" onchange="renderWidgetPreview()">
+        <option value="clock">配信時計</option>
+        <option value="goal">目標バー（登録者・フォロワー等）</option>
+      </select>
+      <label>テーマ</label>
+      <select id="w-theme" onchange="renderWidgetPreview()">
+        <option value="simple">シンプル（無料）</option>
+        <option value="neon">ネオン（無料）</option>
+        <option value="sakura" data-pro="1">桜（Pro）</option>
+        <option value="gold" data-pro="1">ゴールド（Pro）</option>
+        <option value="cyber" data-pro="1">サイバー（Pro）</option>
+      </select>
+      <div id="w-goal-fields" style="display:none">
+        <label>ラベル</label>
+        <input type="text" id="w-label" value="登録者数" oninput="renderWidgetPreview()">
+        <div class="row">
+          <div><label>現在</label><input type="number" id="w-cur" value="820" oninput="renderWidgetPreview()"></div>
+          <div><label>目標</label><input type="number" id="w-max" value="1000" oninput="renderWidgetPreview()"></div>
+        </div>
+      </div>
+      <div class="preview" id="w-preview"></div>
+      <div class="urlbox" id="w-url"></div>
+      <button class="sub" onclick="copyWidgetUrl()">OBS用URLをコピー</button>
+    </div>
+
+    <div class="card">
+      <h2>コメント抽選<span class="tag free">無料</span></h2>
+      <p class="desc">参加者の名前を1行ずつ貼って抽選。プレゼント企画や参加型配信に。</p>
+      <label>参加者（1行に1人）</label>
+      <textarea id="lot-names">さくら
+たろう
+みかん
+ごま
+ゆき</textarea>
+      <button class="act" onclick="spinLottery()">抽選する</button>
+      <div class="result" id="lot-result"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ YouTubeライブ ============ -->
+<section class="pack on" id="pack-ytlive">
+  <div class="grid">
+    <div class="card">
+      <h2>シーン画面メーカー<span class="tag free">無料</span></h2>
+      <p class="desc">待機・離席・終了画面（1920×1080）を作成。カウントダウン付きOBS用URLも作れます。</p>
+      <label>場面</label>
+      <select id="y-scene" onchange="drawStandby()">
+        <option value="まもなく開始">待機（まもなく開始）</option>
+        <option value="少し離席中">離席・休憩</option>
+        <option value="ありがとうございました">終了</option>
+      </select>
+      <label>配信タイトル</label>
+      <input type="text" id="y-title" value="雑談配信" oninput="drawStandby()">
+      <label>開始時刻</label>
+      <input type="text" id="y-time" value="20:00" oninput="drawStandby()">
+      <label>テーマ</label>
+      <select id="y-theme" onchange="drawStandby()">
+        <option value="0">夜空（無料）</option>
+        <option value="1">夕焼け（無料）</option>
+        <option value="2" data-pro="1">ゴールド放射（Pro）</option>
+        <option value="3" data-pro="1">サイバー格子（Pro）</option>
+      </select>
+      <canvas class="thumb" id="y-canvas" width="1920" height="1080"></canvas>
+      <button class="act" onclick="downloadCanvas('y-canvas','standby.png')">PNGをダウンロード</button>
+      <div class="urlbox" id="y-url"></div>
+      <button class="sub" onclick="copyText(document.getElementById('y-url').textContent)">カウントダウンOBS用URLをコピー</button>
+    </div>
+
+    <div class="card">
+      <h2>週間スケジュール表メーカー<span class="tag free">無料</span></h2>
+      <p class="desc">今週の配信予定表（1920×1080）を作成。Xやコミュニティ投稿に。</p>
+      <label>タイトル</label>
+      <input type="text" id="s-title" value="今週の配信スケジュール" oninput="drawSchedule()">
+      <label>予定（1行に「曜日 時刻 内容」、休みは「曜日 休み」）</label>
+      <textarea id="s-days" oninput="drawSchedule()">月 20:00 雑談配信
+火 休み
+水 20:00 ゲーム配信
+木 21:00 歌枠
+金 休み
+土 14:00 参加型
+日 20:00 振り返り雑談</textarea>
+      <label>テーマ</label>
+      <select id="s-theme" onchange="drawSchedule()">
+        <option value="#ff5c8a">ピンク（無料）</option>
+        <option value="#37d5e8">水色（無料）</option>
+        <option value="#f5c542" data-pro="1">ゴールド（Pro）</option>
+        <option value="#7c5cff" data-pro="1">パープル（Pro）</option>
+      </select>
+      <canvas class="thumb" id="s-canvas" width="1920" height="1080"></canvas>
+      <button class="act" onclick="downloadCanvas('s-canvas','schedule.png')">PNGをダウンロード</button>
+    </div>
+
+    <div class="card">
+      <h2>チャプター記録<span class="tag free">無料</span></h2>
+      <p class="desc">配信開始でタイマーを回し、場面が変わるたびに記録。終わったら概要欄用チャプターをコピー。</p>
+      <div class="result" id="ch-clock">00:00:00</div>
+      <button class="act" id="ch-start" onclick="toggleChapterTimer()">配信開始（タイマー開始）</button>
+      <label>チャプター名</label>
+      <input type="text" id="ch-name" placeholder="例：本編開始">
+      <button class="sub" onclick="addChapter()">今の時刻で記録</button>
+      <textarea id="ch-list" readonly placeholder="00:00 オープニング"></textarea>
+      <button class="sub" onclick="copyText(document.getElementById('ch-list').value)">チャプターをコピー</button>
+    </div>
+
+    <div class="card">
+      <h2>チャット欄CSS生成<span class="tag pro">Pro</span></h2>
+      <p class="desc">YouTubeチャットをOBSに透過表示するためのカスタムCSSを作ります。ブラウザソースの「カスタムCSS」欄に貼ってください。</p>
+      <div class="row">
+        <div><label>文字サイズ(px)</label><input type="number" id="css-size" value="20" oninput="genChatCss()"></div>
+        <div><label>名前の色</label><input type="text" id="css-name" value="#ffd7e6" oninput="genChatCss()"></div>
+      </div>
+      <label>背景</label>
+      <select id="css-bg" onchange="genChatCss()">
+        <option value="transparent">完全透過</option>
+        <option value="rgba(0,0,0,0.35)">半透明ブラック</option>
+        <option value="rgba(20,16,40,0.55)" data-pro="1">半透明パープル（Pro）</option>
+      </select>
+      <textarea id="css-out" readonly></textarea>
+      <button class="sub" onclick="copyText(document.getElementById('css-out').value)">CSSをコピー</button>
+    </div>
+
+    <div class="card">
+      <h2>概要欄メーカー<span class="tag free">無料</span></h2>
+      <p class="desc">ライブ概要欄のテンプレートを生成。リンクとハッシュタグを入れるだけ。</p>
+      <label>配信の説明</label>
+      <textarea id="desc-body">今日は雑談配信です。コメントお待ちしています！</textarea>
+      <label>SNS・リンク（1行に1つ）</label>
+      <textarea id="desc-links">X: https://x.com/example
+FANBOX: https://example.fanbox.cc</textarea>
+      <label>ハッシュタグ</label>
+      <input type="text" id="desc-tags" value="#雑談配信 #初見歓迎">
+      <button class="act" onclick="genDescription()">概要欄を生成</button>
+      <textarea id="desc-out" readonly></textarea>
+      <button class="sub" onclick="copyText(document.getElementById('desc-out').value)">概要欄をコピー</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 画面デザイン ============ -->
+<section class="pack" id="pack-design">
+  <div class="grid">
+    <div class="card">
+      <h2>オーバーレイ枠メーカー<span class="tag free">無料</span></h2>
+      <p class="desc">配信画面に重ねる透過PNG枠（1920×1080）を作成。名前プレート付き。</p>
+      <label>名前プレート</label>
+      <input type="text" id="o-name" value="ごま" oninput="drawOverlay()">
+      <label>テーマカラー</label>
+      <select id="o-theme" onchange="drawOverlay()">
+        <option value="#ff5c8a">ピンク（無料）</option>
+        <option value="#37d5e8">水色（無料）</option>
+        <option value="#f5c542" data-pro="1">ゴールド（Pro）</option>
+        <option value="#a6ff5e" data-pro="1">サイバーグリーン（Pro）</option>
+      </select>
+      <label>枠スタイル</label>
+      <select id="o-style" onchange="drawOverlay()">
+        <option value="round">角丸フレーム（無料）</option>
+        <option value="corner">コーナーアクセント（無料）</option>
+        <option value="double" data-pro="1">二重ライン（Pro）</option>
+      </select>
+      <div class="preview" style="padding:0"><canvas id="o-canvas" width="1920" height="1080" style="width:100%;height:auto;display:block"></canvas></div>
+      <button class="act" onclick="downloadCanvas('o-canvas','overlay.png')">透過PNGをダウンロード</button>
+    </div>
+
+    <div class="card">
+      <h2>毎月の新テーマ<span class="tag pro">Pro</span></h2>
+      <p class="desc">Proでは、季節テーマ（桜・夏祭り・ハロウィン・クリスマス等）を毎月追加予定。待機画面・スケジュール表・オーバーレイ・サムネ背景が同じテーマで揃います。</p>
+      <p class="desc">無料版：基本テーマ2種＋小さなロゴ入り<br>Pro：全テーマ＋ロゴなし＋新テーマ先行</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ コメント表示 ============ -->
+<section class="pack" id="pack-comment">
+  <div class="grid">
+    <div class="card">
+      <h2>ライブコメント表示<span class="tag free">無料</span></h2>
+      <p class="desc">YouTubeライブのコメントをOBS向けデザインで表示します。自分のYouTube Data APIキーを入れてください（キーはこのブラウザ内にだけ保存され、送信先はGoogle公式APIのみ）。</p>
+      <label>YouTube Data APIキー</label>
+      <input type="text" id="c-key" placeholder="AIza..." autocomplete="off">
+      <label>配信URLまたは動画ID</label>
+      <input type="text" id="c-video" placeholder="https://www.youtube.com/watch?v=...">
+      <label>表示テーマ</label>
+      <select id="c-theme" onchange="applyCommentTheme()">
+        <option value="bubble">吹き出し（無料）</option>
+        <option value="simple">シンプル（無料）</option>
+        <option value="neon" data-pro="1">ネオン（Pro）</option>
+        <option value="sakura" data-pro="1">桜（Pro）</option>
+      </select>
+      <button class="act" id="c-connect" onclick="toggleComments()">コメント取得を開始</button>
+      <button class="sub" onclick="demoComments()">デモコメントで見た目を確認</button>
+      <button class="sub" onclick="document.body.classList.toggle('comment-only')">表示専用モード切替（OBS用）</button>
+      <p class="desc" id="c-status" style="margin-top:12px"></p>
+    </div>
+    <div class="card">
+      <h2>コメント</h2>
+      <div id="c-feed" class="feed-bubble"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 同人・BOOTH ============ -->
+<section class="pack" id="pack-doujin">
+  <div class="grid">
+    <div class="card">
+      <h2>お品書きメーカー<span class="tag free">無料</span></h2>
+      <p class="desc">イベント頒布やBOOTH告知に使えるお品書き画像を作ります。</p>
+      <label>サークル名</label>
+      <input type="text" id="d-circle" value="ごま工房" oninput="drawMenu()">
+      <label>イベント名・日付</label>
+      <input type="text" id="d-event" value="コミックマーケット 1日目 東A-01a" oninput="drawMenu()">
+      <label>品目（1行に「名前 価格」）</label>
+      <textarea id="d-items" oninput="drawMenu()">新刊イラスト集 1000円
+アクリルスタンド 800円
+ポストカードセット 500円
+既刊まとめ本 1500円</textarea>
+      <label>テーマカラー</label>
+      <select id="d-theme" onchange="drawMenu()">
+        <option value="#ff5c8a">ピンク（無料）</option>
+        <option value="#37d5e8">水色（無料）</option>
+        <option value="#f5c542" data-pro="1">ゴールド（Pro）</option>
+        <option value="#7c5cff" data-pro="1">パープル（Pro）</option>
+      </select>
+      <canvas class="thumb" id="d-canvas" width="1000" height="1414"></canvas>
+      <button class="act" onclick="downloadCanvas('d-canvas','oshinagaki.png')">PNGをダウンロード</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Discord ============ -->
+<section class="pack" id="pack-discord">
+  <div class="grid">
+    <div class="card">
+      <h2>告知画像メーカー<span class="tag free">無料</span></h2>
+      <p class="desc">イベント・配信・募集の告知画像（1200×630）を作ります。X投稿にも使えます。</p>
+      <label>タイトル</label>
+      <input type="text" id="n-title" value="第3回 ゲーム大会 開催！" oninput="drawNotice()">
+      <label>日時</label>
+      <input type="text" id="n-date" value="1月10日（土）20:00〜" oninput="drawNotice()">
+      <label>本文</label>
+      <textarea id="n-body" oninput="drawNotice()">参加希望者はリアクションで教えてください。
+初心者歓迎、景品あり！</textarea>
+      <label>テーマカラー</label>
+      <select id="n-theme" onchange="drawNotice()">
+        <option value="#5865f2">Discordブルー（無料）</option>
+        <option value="#23a55a">グリーン（無料）</option>
+        <option value="#f5c542" data-pro="1">ゴールド（Pro）</option>
+        <option value="#ff5c8a" data-pro="1">ピンク（Pro）</option>
+      </select>
+      <canvas class="thumb" id="n-canvas" width="1200" height="630"></canvas>
+      <button class="act" onclick="downloadCanvas('n-canvas','notice.png')">PNGをダウンロード</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ サムネイル ============ -->
+<section class="pack" id="pack-thumb">
+  <div class="grid">
+    <div class="card">
+      <h2>サムネ文字入れ<span class="tag free">無料</span></h2>
+      <p class="desc">1280×720のサムネイルをその場で作成。背景画像のアップロードにも対応。</p>
+      <label>メイン文字</label>
+      <input type="text" id="t-main" value="神回確定！" oninput="drawThumb()">
+      <label>サブ文字</label>
+      <input type="text" id="t-sub" value="まさかの結末に全員号泣" oninput="drawThumb()">
+      <label>背景</label>
+      <select id="t-bg" onchange="drawThumb()">
+        <option value="0">夕焼けグラデ（無料）</option>
+        <option value="1">夜空グラデ（無料）</option>
+        <option value="2" data-pro="1">ゴールド放射（Pro）</option>
+        <option value="3" data-pro="1">サイバー格子（Pro）</option>
+      </select>
+      <label>背景画像（任意）</label>
+      <input type="file" id="t-file" accept="image/*" onchange="loadThumbImage(event)">
+      <canvas class="thumb" id="t-canvas" width="1280" height="720"></canvas>
+      <button class="act" onclick="downloadCanvas('t-canvas','thumbnail.png')">PNGをダウンロード</button>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  ごまツールズ（試作版）— 無料版は基本テーマ、ProはFANBOX月額プラン加入者向けに全テーマと毎月の新デザインを提供予定。
+</footer>
+</div>
+
+<script>
+"use strict";
+/* ---------- Pro unlock ----------
+   本番ではコードを毎月変更し、FANBOXの支援者限定投稿に掲載する。
+   試作版のコードは GOMA-PRO（公開前に必ず変更）。 */
+const PRO_CODE = "GOMA-PRO";
+const store = {
+  get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
+  set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
+};
+let isPro = store.get("goma-pro") === "1";
+
+function applyPro(){
+  document.querySelectorAll("option[data-pro]").forEach(o=>{
+    o.disabled = !isPro;
+    if(o.disabled && o.selected){ o.parentElement.selectedIndex = 0; }
+  });
+  document.getElementById("prostatus").textContent = isPro ? "Pro有効" : "無料版";
+  renderWidgetPreview(); drawMenu(); drawNotice(); drawThumb(); drawStandby(); genChatCss();
+  drawSchedule(); drawOverlay();
+}
+function unlockPro(){
+  const v = document.getElementById("procode").value.trim();
+  if(v === PRO_CODE){
+    isPro = true; store.set("goma-pro","1");
+    applyPro(); alert("Proテーマが使えるようになりました");
+  }else{
+    alert("コードが違います。FANBOXの支援者限定投稿を確認してください。");
+  }
+}
+
+/* ---------- Tabs ---------- */
+document.getElementById("tabs").addEventListener("click", e=>{
+  const b = e.target.closest("button"); if(!b) return;
+  document.querySelectorAll("#tabs button").forEach(x=>x.classList.toggle("on", x===b));
+  document.querySelectorAll(".pack").forEach(p=>p.classList.toggle("on", p.id==="pack-"+b.dataset.pack));
+});
+
+/* ---------- OBS widget ---------- */
+function copyText(t){
+  if(navigator.clipboard) navigator.clipboard.writeText(t).catch(()=>{});
+  alert("コピーしました");
+}
+function widgetHTML(type, theme, label, cur, max, at){
+  if(type === "countdown"){
+    return `<div style="text-align:center" class="theme-${theme}">`+
+      `<div style="font-size:34px;font-weight:800;text-shadow:0 2px 12px rgba(0,0,0,.5)">${label||"まもなく開始"}</div>`+
+      `<div class="w-clock" data-countdown="${at||""}">--:--</div></div>`;
+  }
+  if(type === "goal"){
+    const pct = max > 0 ? Math.min(100, Math.round(cur/max*100)) : 0;
+    return `<div class="w-goal theme-${theme}"><div class="lab"><span>${label}</span><span>${cur} / ${max}</span></div>`+
+           `<div class="w-bar"><div class="w-fill" style="width:${pct}%"></div></div></div>`;
+  }
+  return `<div class="w-clock theme-${theme}" data-clock>--:--:--</div>`;
+}
+function tickClocks(){
+  const d = new Date(), p = n=>String(n).padStart(2,"0");
+  const s = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  document.querySelectorAll("[data-clock]").forEach(el=>el.textContent = s);
+  document.querySelectorAll("[data-countdown]").forEach(el=>{
+    const m = (el.dataset.countdown||"").match(/^(\d{1,2}):(\d{2})$/);
+    if(!m){ el.textContent = "--:--"; return; }
+    const target = new Date(d); target.setHours(+m[1], +m[2], 0, 0);
+    let diff = Math.floor((target - d)/1000);
+    if(diff < 0){ el.textContent = "開始！"; return; }
+    const mm = String(Math.floor(diff/60)).padStart(2,"0"), ss = String(diff%60).padStart(2,"0");
+    el.textContent = mm + ":" + ss;
+  });
+}
+setInterval(tickClocks, 500);
+
+function widgetParams(){
+  return {
+    type: document.getElementById("w-type").value,
+    theme: document.getElementById("w-theme").value,
+    label: document.getElementById("w-label").value,
+    cur: document.getElementById("w-cur").value,
+    max: document.getElementById("w-max").value
+  };
+}
+function renderWidgetPreview(){
+  const w = widgetParams();
+  document.getElementById("w-goal-fields").style.display = w.type==="goal" ? "" : "none";
+  document.getElementById("w-preview").innerHTML = widgetHTML(w.type, w.theme, w.label, w.cur, w.max);
+  tickClocks();
+  const q = new URLSearchParams({widget:w.type, theme:w.theme});
+  if(w.type==="goal"){ q.set("label", w.label); q.set("cur", w.cur); q.set("max", w.max); }
+  document.getElementById("w-url").textContent = location.origin + location.pathname + "?" + q.toString();
+}
+function copyWidgetUrl(){
+  const t = document.getElementById("w-url").textContent;
+  if(navigator.clipboard) navigator.clipboard.writeText(t).catch(()=>{});
+  alert("コピーしました。OBSのブラウザソースに貼ってください。");
+}
+
+/* ---------- Lottery ---------- */
+let lotTimer = null;
+function spinLottery(){
+  const names = document.getElementById("lot-names").value.split("\n").map(s=>s.trim()).filter(Boolean);
+  const out = document.getElementById("lot-result");
+  if(names.length === 0){ out.textContent = "参加者を入力してください"; return; }
+  clearInterval(lotTimer);
+  let n = 0;
+  lotTimer = setInterval(()=>{
+    out.textContent = names[Math.floor(Math.random()*names.length)];
+    if(++n > 24){
+      clearInterval(lotTimer);
+      out.textContent = "当選：" + names[Math.floor(Math.random()*names.length)];
+    }
+  }, 70);
+}
+
+/* ---------- Canvas helpers ---------- */
+function downloadCanvas(id, name){
+  const a = document.createElement("a");
+  a.href = document.getElementById(id).toDataURL("image/png");
+  a.download = name; a.click();
+}
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+}
+const FONT = '"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif';
+
+/* ---------- お品書き ---------- */
+function drawMenu(){
+  const c = document.getElementById("d-canvas"), ctx = c.getContext("2d");
+  const color = document.getElementById("d-theme").value;
+  ctx.fillStyle = "#fffaf4"; ctx.fillRect(0,0,c.width,c.height);
+  ctx.fillStyle = color; ctx.fillRect(0,0,c.width,300);
+  ctx.fillStyle = "#fff"; ctx.textAlign = "center";
+  ctx.font = `800 92px ${FONT}`;
+  ctx.fillText(document.getElementById("d-circle").value || "サークル名", c.width/2, 140);
+  ctx.font = `700 44px ${FONT}`;
+  ctx.fillText(document.getElementById("d-event").value, c.width/2, 225);
+  ctx.font = `800 56px ${FONT}`; ctx.fillStyle = "#222";
+  ctx.fillText("お品書き", c.width/2, 410);
+  const items = document.getElementById("d-items").value.split("\n").filter(s=>s.trim());
+  let y = 540;
+  ctx.textAlign = "left";
+  items.slice(0,10).forEach(line=>{
+    const m = line.trim().match(/^(.*?)\s+(\S+)$/);
+    const name = m ? m[1] : line.trim(), price = m ? m[2] : "";
+    ctx.fillStyle = "#fff"; roundRect(ctx, 90, y-64, c.width-180, 96, 20); ctx.fill();
+    ctx.strokeStyle = color; ctx.lineWidth = 4; roundRect(ctx, 90, y-64, c.width-180, 96, 20); ctx.stroke();
+    ctx.fillStyle = "#222"; ctx.font = `700 46px ${FONT}`;
+    ctx.fillText(name, 130, y);
+    ctx.textAlign = "right"; ctx.fillStyle = color;
+    ctx.fillText(price, c.width-130, y);
+    ctx.textAlign = "left";
+    y += 128;
+  });
+  if(!isPro){
+    ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.font = `700 30px ${FONT}`; ctx.textAlign = "right";
+    ctx.fillText("ごまツールズ", c.width-40, c.height-36);
+  }
+}
+
+/* ---------- 告知画像 ---------- */
+function drawNotice(){
+  const c = document.getElementById("n-canvas"), ctx = c.getContext("2d");
+  const color = document.getElementById("n-theme").value;
+  const g = ctx.createLinearGradient(0,0,c.width,c.height);
+  g.addColorStop(0, color); g.addColorStop(1, "#14161f");
+  ctx.fillStyle = g; ctx.fillRect(0,0,c.width,c.height);
+  ctx.fillStyle = "rgba(255,255,255,.14)";
+  for(let i=0;i<7;i++){ ctx.beginPath(); ctx.arc(1050-i*40, 90+i*70, 130-i*12, 0, 7); ctx.fill(); }
+  ctx.fillStyle = "#fff"; ctx.textAlign = "left";
+  ctx.font = `800 84px ${FONT}`;
+  wrapText(ctx, document.getElementById("n-title").value, 70, 170, c.width-180, 100, 2);
+  ctx.font = `800 52px ${FONT}`; ctx.fillStyle = "#ffe9a8";
+  ctx.fillText(document.getElementById("n-date").value, 72, 400);
+  ctx.font = `600 40px ${FONT}`; ctx.fillStyle = "#fff";
+  document.getElementById("n-body").value.split("\n").slice(0,3)
+    .forEach((line,i)=>ctx.fillText(line, 72, 480+i*56));
+  if(!isPro){
+    ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = `700 28px ${FONT}`; ctx.textAlign = "right";
+    ctx.fillText("ごまツールズ", c.width-36, c.height-32);
+  }
+}
+function wrapText(ctx, text, x, y, maxW, lh, maxLines){
+  const chars = [...text]; let line = "", lines = 0;
+  for(const ch of chars){
+    if(ctx.measureText(line+ch).width > maxW && line){
+      ctx.fillText(line, x, y); y += lh; line = ch;
+      if(++lines >= maxLines-1) break;
+    }else line += ch;
+  }
+  if(line) ctx.fillText(line, x, y);
+}
+
+/* ---------- サムネイル ---------- */
+let thumbImg = null;
+function loadThumbImage(ev){
+  const f = ev.target.files[0]; if(!f) return;
+  const img = new Image();
+  img.onload = ()=>{ thumbImg = img; drawThumb(); };
+  img.src = URL.createObjectURL(f);
+}
+function drawThumb(){
+  const c = document.getElementById("t-canvas"), ctx = c.getContext("2d");
+  const bg = document.getElementById("t-bg").value;
+  if(thumbImg){
+    const s = Math.max(c.width/thumbImg.width, c.height/thumbImg.height);
+    ctx.drawImage(thumbImg, (c.width-thumbImg.width*s)/2, (c.height-thumbImg.height*s)/2,
+                  thumbImg.width*s, thumbImg.height*s);
+    ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.fillRect(0,0,c.width,c.height);
+  }else if(bg === "2"){
+    ctx.fillStyle = "#1a1206"; ctx.fillRect(0,0,c.width,c.height);
+    ctx.save(); ctx.translate(c.width/2, c.height/2);
+    for(let i=0;i<24;i++){
+      ctx.rotate(Math.PI/12);
+      ctx.fillStyle = i%2 ? "rgba(245,197,66,.20)" : "rgba(245,197,66,.05)";
+      ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(900,-90); ctx.lineTo(900,90); ctx.fill();
+    }
+    ctx.restore();
+  }else if(bg === "3"){
+    ctx.fillStyle = "#050d12"; ctx.fillRect(0,0,c.width,c.height);
+    ctx.strokeStyle = "rgba(55,213,232,.35)"; ctx.lineWidth = 2;
+    for(let x=0;x<c.width;x+=64){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,c.height); ctx.stroke(); }
+    for(let y=0;y<c.height;y+=64){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(c.width,y); ctx.stroke(); }
+  }else{
+    const g = ctx.createLinearGradient(0,0,c.width,c.height);
+    if(bg === "1"){ g.addColorStop(0,"#1b2350"); g.addColorStop(1,"#4a1e5c"); }
+    else{ g.addColorStop(0,"#ff8a3d"); g.addColorStop(1,"#ff3d68"); }
+    ctx.fillStyle = g; ctx.fillRect(0,0,c.width,c.height);
+  }
+  ctx.textAlign = "center";
+  const main = document.getElementById("t-main").value;
+  ctx.font = `900 190px ${FONT}`;
+  ctx.lineWidth = 26; ctx.strokeStyle = "#14100a"; ctx.lineJoin = "round";
+  ctx.strokeText(main, c.width/2, 400);
+  ctx.fillStyle = "#fff"; ctx.fillText(main, c.width/2, 400);
+  const sub = document.getElementById("t-sub").value;
+  ctx.font = `800 72px ${FONT}`; ctx.lineWidth = 16;
+  ctx.strokeText(sub, c.width/2, 540);
+  ctx.fillStyle = "#ffe9a8"; ctx.fillText(sub, c.width/2, 540);
+  if(!isPro){
+    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = `700 30px ${FONT}`; ctx.textAlign = "right";
+    ctx.fillText("ごまツールズ", c.width-34, c.height-30);
+  }
+}
+
+/* ---------- YouTubeライブ ---------- */
+function drawStandby(){
+  const c = document.getElementById("y-canvas"); if(!c) return;
+  const ctx = c.getContext("2d");
+  const bg = document.getElementById("y-theme").value;
+  if(bg === "2"){
+    ctx.fillStyle = "#1a1206"; ctx.fillRect(0,0,c.width,c.height);
+    ctx.save(); ctx.translate(c.width/2, c.height/2);
+    for(let i=0;i<24;i++){
+      ctx.rotate(Math.PI/12);
+      ctx.fillStyle = i%2 ? "rgba(245,197,66,.18)" : "rgba(245,197,66,.05)";
+      ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(1300,-130); ctx.lineTo(1300,130); ctx.fill();
+    }
+    ctx.restore();
+  }else if(bg === "3"){
+    ctx.fillStyle = "#050d12"; ctx.fillRect(0,0,c.width,c.height);
+    ctx.strokeStyle = "rgba(55,213,232,.3)"; ctx.lineWidth = 2;
+    for(let x=0;x<c.width;x+=80){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,c.height); ctx.stroke(); }
+    for(let y=0;y<c.height;y+=80){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(c.width,y); ctx.stroke(); }
+  }else{
+    const g = ctx.createLinearGradient(0,0,c.width,c.height);
+    if(bg === "1"){ g.addColorStop(0,"#ff8a3d"); g.addColorStop(1,"#ff3d68"); }
+    else{ g.addColorStop(0,"#1b2350"); g.addColorStop(1,"#4a1e5c"); }
+    ctx.fillStyle = g; ctx.fillRect(0,0,c.width,c.height);
+  }
+  ctx.textAlign = "center"; ctx.fillStyle = "#fff";
+  ctx.font = `800 72px ${FONT}`;
+  ctx.fillText(document.getElementById("y-scene").value, c.width/2, 360);
+  ctx.font = `900 150px ${FONT}`; ctx.lineWidth = 20; ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.lineJoin = "round";
+  const title = document.getElementById("y-title").value;
+  ctx.strokeText(title, c.width/2, 570); ctx.fillText(title, c.width/2, 570);
+  ctx.font = `800 84px ${FONT}`; ctx.fillStyle = "#ffe9a8";
+  ctx.fillText(document.getElementById("y-time").value + " スタート", c.width/2, 730);
+  ctx.font = `600 44px ${FONT}`; ctx.fillStyle = "rgba(255,255,255,.85)";
+  ctx.fillText("チャンネル登録・高評価よろしくお願いします", c.width/2, 900);
+  if(!isPro){
+    ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = `700 34px ${FONT}`; ctx.textAlign = "right";
+    ctx.fillText("ごまツールズ", c.width-44, c.height-40);
+  }
+  const themes = ["neon","sakura","gold","cyber"];
+  const q = new URLSearchParams({widget:"countdown", theme:themes[+bg]||"neon",
+    label:title, at:document.getElementById("y-time").value});
+  document.getElementById("y-url").textContent = location.origin + location.pathname + "?" + q.toString();
+}
+
+let chStart = null, chTimer = null;
+function fmtTime(sec){
+  const p = n=>String(n).padStart(2,"0");
+  const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60), s = sec%60;
+  return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+}
+function toggleChapterTimer(){
+  const btn = document.getElementById("ch-start");
+  if(chStart === null){
+    chStart = Date.now();
+    document.getElementById("ch-list").value = "00:00 オープニング";
+    btn.textContent = "タイマー停止";
+    chTimer = setInterval(()=>{
+      const sec = Math.floor((Date.now()-chStart)/1000);
+      const p = n=>String(n).padStart(2,"0");
+      document.getElementById("ch-clock").textContent =
+        `${p(Math.floor(sec/3600))}:${p(Math.floor(sec%3600/60))}:${p(sec%60)}`;
+    }, 500);
+  }else{
+    clearInterval(chTimer); chStart = null;
+    btn.textContent = "配信開始（タイマー開始）";
+  }
+}
+function addChapter(){
+  if(chStart === null){ alert("先にタイマーを開始してください"); return; }
+  const name = document.getElementById("ch-name").value.trim() || "チャプター";
+  const sec = Math.floor((Date.now()-chStart)/1000);
+  const list = document.getElementById("ch-list");
+  list.value += (list.value ? "\n" : "") + fmtTime(sec) + " " + name;
+  document.getElementById("ch-name").value = "";
+}
+
+function genChatCss(){
+  const out = document.getElementById("css-out"); if(!out) return;
+  const size = document.getElementById("css-size").value || 20;
+  const name = document.getElementById("css-name").value || "#ffd7e6";
+  const bg = document.getElementById("css-bg").value;
+  out.value =
+`/* ごまツールズ チャット欄CSS */
+body, yt-live-chat-renderer { background: ${bg} !important; }
+yt-live-chat-text-message-renderer {
+  background: ${bg} !important;
+  font-size: ${size}px !important;
+}
+yt-live-chat-text-message-renderer #author-name { color: ${name} !important; font-weight: 700; }
+yt-live-chat-text-message-renderer #message { color: #ffffff !important; text-shadow: 0 1px 4px rgba(0,0,0,.8); }
+yt-live-chat-header-renderer, yt-live-chat-message-input-renderer,
+yt-live-chat-ticker-renderer { display: none !important; }`;
+}
+
+function genDescription(){
+  const body = document.getElementById("desc-body").value;
+  const links = document.getElementById("desc-links").value;
+  const tags = document.getElementById("desc-tags").value;
+  document.getElementById("desc-out").value =
+`${body}
+
+【リンク】
+${links}
+
+【お願い】
+・コメントは仲良くお願いします
+・ネタバレ・荒らしは禁止です
+
+${tags}`;
+}
+
+/* ---------- スケジュール表 ---------- */
+function drawSchedule(){
+  const c = document.getElementById("s-canvas"); if(!c) return;
+  const ctx = c.getContext("2d");
+  const color = document.getElementById("s-theme").value;
+  const g = ctx.createLinearGradient(0,0,c.width,c.height);
+  g.addColorStop(0,"#171a24"); g.addColorStop(1,"#232038");
+  ctx.fillStyle = g; ctx.fillRect(0,0,c.width,c.height);
+  ctx.textAlign = "center"; ctx.fillStyle = "#fff";
+  ctx.font = `900 84px ${FONT}`;
+  ctx.fillText(document.getElementById("s-title").value, c.width/2, 130);
+  const lines = document.getElementById("s-days").value.split("\n").filter(s=>s.trim()).slice(0,7);
+  let y = 230;
+  lines.forEach(line=>{
+    const parts = line.trim().split(/\s+/);
+    const day = parts[0]||"", rest = parts.slice(1).join(" ");
+    const off = rest.includes("休み");
+    ctx.fillStyle = "rgba(255,255,255,.07)";
+    roundRect(ctx, 260, y-62, c.width-520, 92, 22); ctx.fill();
+    ctx.fillStyle = color; roundRect(ctx, 260, y-62, 120, 92, 22); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = `900 54px ${FONT}`; ctx.textAlign = "center";
+    ctx.fillText(day, 320, y+2);
+    ctx.textAlign = "left"; ctx.font = `700 50px ${FONT}`;
+    ctx.fillStyle = off ? "rgba(255,255,255,.45)" : "#fff";
+    ctx.fillText(rest, 430, y);
+    y += 112;
+  });
+  if(!isPro){
+    ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.font = `700 32px ${FONT}`; ctx.textAlign = "right";
+    ctx.fillText("ごまツールズ", c.width-44, c.height-38);
+  }
+}
+
+/* ---------- オーバーレイ枠 ---------- */
+function drawOverlay(){
+  const c = document.getElementById("o-canvas"); if(!c) return;
+  const ctx = c.getContext("2d");
+  const color = document.getElementById("o-theme").value;
+  const style = document.getElementById("o-style").value;
+  ctx.clearRect(0,0,c.width,c.height);
+  ctx.strokeStyle = color; ctx.lineWidth = 14;
+  if(style === "corner"){
+    const L = 220, m = 36;
+    [[m,m,1,1],[c.width-m,m,-1,1],[m,c.height-m,1,-1],[c.width-m,c.height-m,-1,-1]].forEach(([x,y,dx,dy])=>{
+      ctx.beginPath(); ctx.moveTo(x+L*dx,y); ctx.lineTo(x,y); ctx.lineTo(x,y+L*dy); ctx.stroke();
+    });
+  }else{
+    roundRect(ctx, 28, 28, c.width-56, c.height-56, 48); ctx.stroke();
+    if(style === "double"){
+      ctx.lineWidth = 4; roundRect(ctx, 58, 58, c.width-116, c.height-116, 36); ctx.stroke();
+    }
+  }
+  const name = document.getElementById("o-name").value;
+  if(name){
+    ctx.font = `900 56px ${FONT}`;
+    const w = ctx.measureText(name).width + 90;
+    ctx.fillStyle = color;
+    roundRect(ctx, 70, c.height-150, w, 92, 46); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.textAlign = "center";
+    ctx.fillText(name, 70+w/2, c.height-86);
+  }
+  if(!isPro){
+    ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.font = `700 30px ${FONT}`; ctx.textAlign = "right";
+    ctx.fillText("ごまツールズ", c.width-70, c.height-70);
+  }
+}
+
+/* ---------- ライブコメント表示 ---------- */
+let cmtTimer = null, cmtPage = "", cmtChatId = "";
+function applyCommentTheme(){
+  document.getElementById("c-feed").className = "feed-" + document.getElementById("c-theme").value;
+}
+function addComment(name, msg, avatar, isSuper){
+  const feed = document.getElementById("c-feed");
+  const div = document.createElement("div");
+  div.className = "cmt" + (isSuper ? " super" : "");
+  const img = document.createElement("img");
+  if(avatar) img.src = avatar;
+  const box = document.createElement("div");
+  const who = document.createElement("div"); who.className = "who"; who.textContent = name;
+  const body = document.createElement("div"); body.className = "msg"; body.textContent = msg;
+  box.append(who, body); div.append(img, box); feed.append(div);
+  while(feed.children.length > 12) feed.firstChild.remove();
+}
+function demoComments(){
+  applyCommentTheme();
+  const demo = [["さくら","こんばんは！初見です",0],["たろう","待機画面かわいい",0],
+                ["みかん","スパチャ投げました！",1],["ゆき","今日も楽しみ",0]];
+  demo.forEach((d,i)=>setTimeout(()=>addComment(d[0], d[1], "", d[2]), i*450));
+}
+function parseVideoId(v){
+  v = v.trim();
+  const m = v.match(/(?:v=|youtu\.be\/|live\/)([\w-]{6,})/);
+  return m ? m[1] : v;
+}
+async function toggleComments(){
+  const btn = document.getElementById("c-connect");
+  const status = document.getElementById("c-status");
+  if(cmtTimer){ clearTimeout(cmtTimer); cmtTimer = null; btn.textContent = "コメント取得を開始"; status.textContent = "停止しました"; return; }
+  const key = document.getElementById("c-key").value.trim();
+  const vid = parseVideoId(document.getElementById("c-video").value);
+  if(!key || !vid){ status.textContent = "APIキーと配信URLを入れてください"; return; }
+  store.set("goma-yt-key", key);
+  status.textContent = "接続中…";
+  try{
+    const r = await fetch(`https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${vid}&key=${key}`);
+    const j = await r.json();
+    cmtChatId = j.items?.[0]?.liveStreamingDetails?.activeLiveChatId || "";
+    if(!cmtChatId){ status.textContent = "ライブチャットが見つかりません（配信中か、チャット有効か確認）"; return; }
+  }catch(e){ status.textContent = "接続に失敗しました。キーとURLを確認してください"; return; }
+  btn.textContent = "コメント取得を停止";
+  status.textContent = "取得中（APIの指示間隔で更新）";
+  cmtPage = "";
+  const poll = async ()=>{
+    try{
+      const u = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${cmtChatId}`+
+        `&part=snippet,authorDetails&maxResults=50&key=${key}` + (cmtPage ? `&pageToken=${cmtPage}` : "");
+      const r = await fetch(u); const j = await r.json();
+      if(j.error){ status.textContent = "APIエラー：" + (j.error.message||""); cmtTimer = null; btn.textContent = "コメント取得を開始"; return; }
+      cmtPage = j.nextPageToken || cmtPage;
+      (j.items||[]).forEach(it=>{
+        const sn = it.snippet||{}, au = it.authorDetails||{};
+        const isSuper = sn.type === "superChatEvent" || sn.type === "superStickerEvent";
+        const msg = sn.displayMessage || sn.superChatDetails?.userComment || "";
+        if(msg) addComment(au.displayName||"", msg, au.profileImageUrl||"", isSuper);
+      });
+      cmtTimer = setTimeout(poll, Math.max(3000, j.pollingIntervalMillis||5000));
+    }catch(e){
+      cmtTimer = setTimeout(poll, 8000);
+    }
+  };
+  poll();
+}
+
+/* ---------- Widget-only mode (OBS) ---------- */
+(function(){
+  const q = new URLSearchParams(location.search);
+  if(q.has("widget")){
+    document.body.classList.add("widget");
+    document.getElementById("app").innerHTML =
+      widgetHTML(q.get("widget"), q.get("theme")||"simple",
+                 q.get("label")||"", q.get("cur")||0, q.get("max")||100, q.get("at")||"");
+    tickClocks();
+    return;
+  }
+  const savedKey = store.get("goma-yt-key");
+  if(savedKey) document.getElementById("c-key").value = savedKey;
+  applyPro();
+})();
+</script>
+</body>
+</html>

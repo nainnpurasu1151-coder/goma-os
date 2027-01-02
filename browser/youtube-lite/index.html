@@ -456,10 +456,15 @@ status("キュー一覧は取得できませんでした。公式プレイヤー
 renderQueue();
 }
 function fillQueueTitles(i){
-if(i>=state.queue.length)return;
+if(i>=Math.min(state.queue.length,100))return;
 var v=state.queue[i];
 fetchTimeout("https://www.youtube.com/oembed?url="+encodeURIComponent("https://www.youtube.com/watch?v="+v.id)+"&format=json",6000)
-.then(function(j){v.title=j.title||v.title;v.uploader=j.author_name||"";renderQueue()})
+.then(function(j){
+v.title=j.title||v.title;v.uploader=j.author_name||"";
+var row=$("queuelist").children[i];
+if(row){row.querySelector(".t").textContent=(i+1)+". "+v.title;row.querySelector(".m").textContent=v.uploader}
+if(state.current&&state.current.id===v.id){$("nowtitle").textContent=v.title;$("nowmeta").textContent=v.uploader}
+})
 .catch(function(){})
 .then(function(){fillQueueTitles(i+1)});
 }

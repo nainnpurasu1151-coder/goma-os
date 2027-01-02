@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ごまYouTubeライト</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f0f0f;color:#eee;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
+header{position:sticky;top:0;z-index:10;background:#0f0f0fdd;padding:10px 12px;border-bottom:1px solid #2a2a2a}
+.bar{max-width:1280px;margin:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.logo{font-weight:800;font-size:18px;white-space:nowrap;cursor:pointer}
+.logo span{color:#ff4e45}
+form{flex:1;display:flex;gap:8px;min-width:220px}
+input[type=search]{flex:1;min-width:0;background:#1c1c1c;color:#eee;border:1px solid #3a3a3a;border-radius:20px;padding:9px 14px;font-size:15px}
+button,select{background:#262626;color:#eee;border:1px solid #3d3d3d;border-radius:18px;padding:8px 13px;font-size:14px;cursor:pointer}
+button:hover{background:#333}
+button.on{background:#f1f1f1;color:#111;border-color:#f1f1f1;font-weight:700}
+main{max-width:1280px;margin:auto;padding:14px 12px 40px}
+.note{color:#aaa;font-size:12px;margin:4px 0 12px}
+h2{font-size:17px;margin:16px 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px 12px}
+.card{cursor:pointer;min-width:0}
+.card img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:#222;display:block}
+.card.t{font-size:14px;font-weight:600;line-height:1.35;margin:7px 0 3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card.m{color:#aaa;font-size:12px;line-height:1.4}
+#watch{display:none}
+.watchwrap{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:18px;align-items:start}
+#playerbox{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
+#playerbox iframe,#player{position:absolute;inset:0;width:100%;height:100%;border:0}
+#facade{position:absolute;inset:0;cursor:pointer;background:#000}
+#facade img{width:100%;height:100%;object-fit:cover;opacity:.85}
+#facade.play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#ff0033;color:#fff;border:0;border-radius:14px;font-size:22px;padding:12px 26px;font-weight:800}
+#nowtitle{font-size:18px;font-weight:700;margin:12px 0 4px;line-height:1.4}
+.controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.controls label{font-size:13px;color:#bbb;display:flex;gap:5px;align-items:center}
+.side h2{margin-top:0}
+.row{display:flex;gap:9px;padding:6px;border-radius:10px;cursor:pointer;align-items:flex-start}
+.row:hover{background:#1d1d1d}
+.row.cur{background:#2b2b2b;outline:1px solid #555}
+.row img{width:118px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:#222;flex:none}
+.row.t{font-size:13px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.row.m{color:#aaa;font-size:11px;margin-top:3px}
+#queuebox{display:none;margin-top:14px;border:1px solid #2e2e2e;border-radius:12px;padding:10px}
+#queuelist{max-height:420px;overflow:auto}
+#status{color:#bbb;font-size:13px;margin:10px 0;min-height:1.2em}
+.err{color:#ff9a94}
+@media(max-width:860px){.watchwrap{grid-template-columns:1fr}.grid{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}.row img{width:104px}}
+</style>
+</head>
+<body>
+<header><div class="bar">
+<div class="logo" id="logo">ごま<span>YouTube</span>ライト</div>
+<form id="searchform">
+<input type="search" id="q" placeholder="検索 / 動画URL・プレイリストURLを貼り付け" autocomplete="off">
+<button type="submit">検索</button>
+</form>
+<label style="font-size:12px;color:#bbb">画質(目安)
+<select id="quality">
+<option value="medium">360p</option>
+<option value="large">480p</option>
+<option value="default">自動</option>
+</select>
+</label>
+</div></header>
+<main>
+<div id="status"></div>
+
+<section id="watch">
+<div class="watchwrap">
+<div>
+<div id="playerbox"><div id="player"></div></div>
+<div id="nowtitle"></div>
+<div class="note" id="nowmeta"></div>
+<div class="controls">
+<button id="prev" type="button">⏮ 前へ</button>
+<button id="next" type="button">次へ ⏭</button>
+<button id="tgl-auto" type="button" class="on">プレイリスト自動再生</button>
+<button id="tgl-shuffle" type="button">シャッフル</button>
+<button id="tgl-repeat" type="button">リピート: オフ</button>
+<button id="tgl-rec" type="button">おすすめ自動再生</button>
+</div>
+<div id="queuebox">
+<h2 id="queuetitle">プレイリスト</h2>
+<div class="note" id="queuenote"></div>
+<div id="queuelist"></div>
+</div>
+</div>
+<aside class="side">
+<h2>おすすめ（関連動画）</h2>
+<div id="related"></div>
+</aside>
+</div>
+</section>
+
+<section id="home">
+<h2 id="hometitle">おすすめ</h2>
+<div class="note">ログインしていないので、公式YouTubeのあなた専用のおすすめそのものではありません。日本の急上昇＋この端末での視聴履歴の関連を混ぜています。コメント・概要欄は出しません。</div>
+<div class="grid" id="grid"></div>
+</section>
+</main>
+<script>
+"use strict";
+var $=function(id){return document.getElementById(id)};
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function store(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem(k)||"null");localStorage.setItem(k,JSON.stringify(v))}catch(e){return null}}
+function fmtDur(d){if(d==null||d<0)return d===-1?"LIVE":"";var h=Math.floor(d/3600),m=Math.floor(d%3600/60),s=d%60;return (h?h+":":"")+ (h&&m<10?"0":"")+m+":"+(s<10?"0":"")+s}
+function fmtViews(v){if(v==null||v<0)return "";if(v>=100000000)return (v/100000000).toFixed(1)+"億回視聴";if(v>=10000)return Math.round(v/10000)+"万回視聴";return v+"回視聴"}
+function thumb(id){return "https://i.ytimg.com/vi/"+id+"/mqdefault.jpg"}
+function vidFromUrl(u){if(!u)return null;var m=String(u).match(/[?&]v=([A-Za-z0-9_-]{11})/);return m?m[1]:null}
+function norm(it){
+if(!it)return null;
+var id=it.id||vidFromUrl(it.url);
+if(!id)return null;
+return {id:id,title:it.title||it.name||"(タイトル不明)",uploader:it.uploaderName||it.uploader||"",duration:it.duration,views:it.views};
+}
+function status(msg,isErr){var el=$("status");el.textContent=msg||"";el.className=isErr?"err":""}
+
+/* ---- Piped API (fallback instances, measured 2027-01-02) ---- */
+var INSTANCES=[
+"https://api.piped.private.coffee",
+"https://pipedapi.ducks.party",
+"https://pipedapi.kavin.rocks",
+"https://pipedapi.leptons.xyz",
+"https://pipedapi.reallyaweso.me",
+"https://api.piped.yt",
+"https://pipedapi.adminforge.de"
+];
+function instanceOrder(){
+var saved=store("ytLiteInstance"),list=INSTANCES.slice();
+if(saved&&list.indexOf(saved)>=0){list.splice(list.indexOf(saved),1);list.unshift(saved)}
+return list;
+}
+function fetchTimeout(url,ms){
+return new Promise(function(resolve,reject){
+var c=("AbortController" in window)?new AbortController():null;
+var t=setTimeout(function(){if(c)c.abort();reject(new Error("timeout"))},ms);
+fetch(url,c?{signal:c.signal}:undefined).then(function(r){
+clearTimeout(t);
+if(!r.ok)throw new Error("HTTP "+r.status);
+return r.json();
+}).then(resolve,reject);
+});
+}
+/* valid(json) must return true for the response to count as success */
+function piped(path,valid){
+var list=instanceOrder(),i=0;
+function attempt(){
+if(i>=list.length)return Promise.reject(new Error("all instances failed"));
+var base=list[i++];
+return fetchTimeout(base+path,6000).then(function(j){
+if(valid&&!valid(j))throw new Error("bad shape");
+store("ytLiteInstance",base);
+return j;
+}).catch(function(){return attempt()});
+}
+return attempt();
+}
+
+/* ---- state ---- */
+var settings=store("ytLiteSettings")||{};
+var state={
+current:null,related:[],queue:[],queueIndex:-1,queueTitle:"",
+playlistId:null,nativePlaylist:false,
+auto:settings.auto!==false,shuffle:!!settings.shuffle,
+repeat:settings.repeat||0, /*0 off 1 all 2 one*/
+recAuto:!!settings.recAuto,
+quality:settings.quality||"medium"
+};
+function saveSettings(){store("ytLiteSettings",{auto:state.auto,shuffle:state.shuffle,repeat:state.repeat,recAuto:state.recAuto,quality:state.quality})}
+function history(){return store("ytLiteHistory")||[]}
+function pushHistory(v){
+var h=history().filter(function(x){return x.id!==v.id});
+h.unshift({id:v.id,title:v.title,uploader:v.uploader||"",ts:Date.now()});
+store("ytLiteHistory",h.slice(0,30));
+}
+
+/* ---- rendering lists ---- */
+function cardHtml(v){
+return '<div class="card" data-id="'+v.id+'"><img loading="lazy" src="'+thumb(v.id)+'" alt="">'+
+'<div class="t">'+esc(v.title)+'</div><div class="m">'+esc(v.uploader||"")+
+(v.views!=null?"<br>"+fmtViews(v.views):"")+(v.duration!=null?" ・ "+fmtDur(v.duration):"")+"</div></div>";
+}
+function rowHtml(v,idx,cur){
+return '<div class="row'+(cur?" cur":"")+'" data-id="'+v.id+'" data-idx="'+idx+'"><img loading="lazy" src="'+thumb(v.id)+'" alt="">'+
+'<div><div class="t">'+(idx>=0?(idx+1)+". ":"")+esc(v.title)+'</div><div class="m">'+esc(v.uploader||"")+
+(v.duration!=null?" ・ "+fmtDur(v.duration):"")+"</div></div></div>";
+}
+function bindClicks(container,fn){
+container.onclick=function(e){
+var el=e.target.closest?e.target.closest("[data-id]"):null;
+if(el)fn(el.getAttribute("data-id"),parseInt(el.getAttribute("data-idx")||"-1",10));
+};
+}
+function renderGrid(videos){
+$("grid").innerHTML=videos.map(cardHtml).join("");
+bindClicks($("grid"),function(id){
+var v=videos.filter(function(x){return x.id===id})[0]||{id:id,title:""};
+playVideo(v,{clearQueue:true});
+});
+}
+function renderRelated(){
+$("related").innerHTML=state.related.length?state.related.map(function(v){return rowHtml(v,-1,false)}).join(""):'<div class="note">関連動画を取得できませんでした</div>';
+bindClicks($("related"),function(id){
+var v=state.related.filter(function(x){return x.id===id})[0]||{id:id,title:""};
+playVideo(v,{clearQueue:true});
+});
+}
+function renderQueue(){
+var box=$("queuebox");
+if(!state.queue.length&&!state.playlistId){box.style.display="none";return}
+box.style.display="block";
+$("queuetitle").textContent=state.queueTitle||"プレイリスト";
+$("queuenote").textContent=state.queue.length?
+(state.queue.length+"本 ・ "+(state.queueIndex+1)+"本目を再生中"):
+"キューは再生開始後に取得します";
+$("queuelist").innerHTML=state.queue.map(function(v,i){return rowHtml(v,i,i===state.queueIndex)}).join("");
+bindClicks($("queuelist"),function(id,idx){playQueueAt(idx)});
+var cur=$("queuelist").querySelector(".cur");
+if(cur&&cur.scrollIntoView)cur.scrollIntoView({block:"nearest"});
+}
+
+/* ---- home / search ---- */
+function dedupe(list){
+var seen={},out=[];
+list.forEach(function(v){if(v&&!seen[v.id]){seen[v.id]=1;out.push(v)}});
+return out;
+}
+function loadHome(){
+$("hometitle").textContent="おすすめ";
+status("おすすめを読み込み中…");
+var h=history();
+var trending=piped("/trending?region=JP",function(j){return Array.isArray(j)})
+.then(function(j){return j.map(norm).filter(Boolean)});
+var relatedP=Promise.resolve([]);
+if(h.length){
+relatedP=fetchRelated({id:h[0].id,title:h[0].title}).then(function(r){return r.slice(0,8)},function(){return[]});
+}
+Promise.all([trending.catch(function(){return null}),relatedP]).then(function(res){
+var trend=res[0],rel=res[1];
+if(!trend&&!rel.length){
+status("おすすめを取得できませんでした。上の欄に動画URLを貼れば再生できます。",true);
+renderGrid(h.map(function(x){return{id:x.id,title:x.title,uploader:x.uploader}}));
+if(h.length)$("hometitle").textContent="最近見た動画";
+return;
+}
+status("");
+renderGrid(dedupe(rel.concat(trend||[])).slice(0,24));
+});
+}
+function doSearch(q){
+$("hometitle").textContent="検索: "+q;
+status("検索中…");
+piped("/search?q="+encodeURIComponent(q)+"&filter=videos",function(j){return j&&Array.isArray(j.items)})
+.then(function(j){
+status("");
+var vids=dedupe(j.items.map(norm).filter(Boolean)).slice(0,24);
+renderGrid(vids);
+if(!vids.length)status("見つかりませんでした",true);
+},function(){status("検索できませんでした（取得先が全部落ちています）。動画URLの貼り付け再生は使えます。",true)});
+}
+function fetchRelated(v){
+return piped("/streams/"+v.id,function(j){return j&&Array.isArray(j.relatedStreams)})
+.then(function(j){
+var rel=dedupe(j.relatedStreams.map(norm).filter(Boolean)).filter(function(x){return x.id!==v.id});
+if(rel.length)return rel;
+throw new Error("empty");
+})
+.catch(function(){
+var q=(v.title||"").replace(/[\[\]()（）]/g," ").trim().slice(0,60);
+if(!q)throw new Error("no title");
+return piped("/search?q="+encodeURIComponent(q)+"&filter=videos",function(j){return j&&Array.isArray(j.items)})
+.then(function(j){return dedupe(j.items.map(norm).filter(Boolean)).filter(function(x){return x.id!==v.id})});
+});
+}
+function loadRelated(v){
+$("related").innerHTML='<div class="note">読み込み中…</div>';
+fetchRelated(v).then(function(rel){
+if(!state.current||state.current.id!==v.id)return;
+state.related=rel.slice(0,20);renderRelated();
+},function(){
+if(!state.current||state.current.id!==v.id)return;
+state.related=[];renderRelated();
+});
+}
+
+/* ---- player (IFrame API loaded only after a play click) ---- */
+var player=null,apiReady=false,apiLoading=false,pendingPlay=null;
+function ensureApi(cb){
+if(apiReady&&window.YT&&YT.Player){cb();return}
+pendingPlay=cb;
+if(apiLoading)return;
+apiLoading=true;
+window.onYouTubeIframeAPIReady=function(){
+apiReady=true;
+if(pendingPlay){var f=pendingPlay;pendingPlay=null;f()}
+};
+var s=document.createElement("script");
+s.src="https://www.youtube.com/iframe_api";
+document.head.appendChild(s);
+}
+function applyQuality(){
+try{if(player&&player.setPlaybackQuality)player.setPlaybackQuality(state.quality)}catch(e){}
+}
+function createPlayer(videoId,playlistId,onReady){
+ensureApi(function(){
+if(player&&player.destroy){try{player.destroy()}catch(e){}player=null}
+$("playerbox").innerHTML='<div id="player"></div>';
+var vars={autoplay:1,rel:0,playsinline:1};
+if(playlistId){vars.listType="playlist";vars.list=playlistId;vars.autoplay=0}
+player=new YT.Player("player",{
+host:"https://www.youtube-nocookie.com",
+videoId:videoId||undefined,
+playerVars:vars,
+events:{
+onReady:function(){applyQuality();if(onReady)onReady()},
+onStateChange:function(e){
+if(e.data===YT.PlayerState.PLAYING)applyQuality();
+if(e.data===YT.PlayerState.ENDED)onEnded();
+},
+onError:function(){
+status("この動画は再生できませんでした"+(state.queue.length&&state.auto?"。次へ進みます":""),true);
+if(state.queue.length&&state.auto)setTimeout(function(){stepQueue(1,true)},1500);
+}
+}
+});
+});
+}
+function showWatch(v){
+$("watch").style.display="block";
+$("nowtitle").textContent=v.title||"";
+$("nowmeta").textContent=v.uploader||"";
+window.scrollTo(0,0);
+}
+function playVideo(v,opts){
+opts=opts||{};
+if(opts.clearQueue){state.queue=[];state.queueIndex=-1;state.playlistId=null;state.nativePlaylist=false}
+state.current=v;
+showWatch(v);renderQueue();
+pushHistory(v);
+status("");
+if(player&&apiReady&&!state.nativePlaylist&&player.loadVideoById&&document.getElementById("player")){
+player.loadVideoById({videoId:v.id,suggestedQuality:state.quality});
+}else{
+state.nativePlaylist=false;
+createPlayer(v.id,null,null);
+}
+loadRelated(v);
+if(!v.title)fillTitle(v);
+}
+function fillTitle(v){
+fetchTimeout("https://www.youtube.com/oembed?url="+encodeURIComponent("https://www.youtube.com/watch?v="+v.id)+"&format=json",6000)
+.then(function(j){
+v.title=j.title||v.title;v.uploader=j.author_name||v.uploader;
+if(state.current&&state.current.id===v.id){$("nowtitle").textContent=v.title;$("nowmeta").textContent=v.uploader||"";pushHistory(v)}
+}).catch(function(){});
+}
+
+/* ---- playlist / queue ---- */
+function playQueueAt(idx){
+if(idx<0||idx>=state.queue.length)return;
+state.queueIndex=idx;
+playVideo(state.queue[idx],{});
+renderQueue();
+}
+function stepQueue(dir,auto){
+if(!state.queue.length){
+if(dir>0&&state.related.length)playVideo(state.related[0],{clearQueue:true});
+return;
+}
+if(auto&&state.repeat===2){playQueueAt(state.queueIndex);return}
+var next;
+if(state.shuffle&&state.queue.length>1){
+do{next=Math.floor(Math.random()*state.queue.length)}while(next===state.queueIndex);
+}else{
+next=state.queueIndex+dir;
+if(next>=state.queue.length){
+if(auto&&state.repeat===1)next=0;
+else if(auto){status("プレイリストの最後まで再生しました");return}
+else next=state.queue.length-1;
+}
+if(next<0)next=0;
+}
+playQueueAt(next);
+}
+function onEnded(){
+if(state.nativePlaylist)return; /* official player advances by itself */
+if(state.queue.length){
+if(state.auto)stepQueue(1,true);
+}else if(state.recAuto&&state.related.length){
+var seen={};history().slice(0,10).forEach(function(x){seen[x.id]=1});
+var nx=state.related.filter(function(v){return!seen[v.id]})[0]||state.related[0];
+playVideo(nx,{clearQueue:true});
+}
+}
+function loadPlaylist(pid,startVideoId){
+state.playlistId=pid;state.queue=[];state.queueIndex=-1;state.nativePlaylist=false;
+status("プレイリストを読み込み中…");
+piped("/playlists/"+encodeURIComponent(pid),function(j){return j&&typeof j.name==="string"})
+.then(function(j){
+status("");
+state.queueTitle=j.name+(j.videos?"（"+j.videos+"本）":"");
+var items=dedupe((j.relatedStreams||[]).map(norm).filter(Boolean));
+showPlaylistFacade(pid,j,items,startVideoId);
+},function(){
+status("プレイリスト情報を取得できませんでした。再生ボタンで公式プレイヤーの自動再生だけ試せます。",true);
+state.queueTitle="プレイリスト";
+showPlaylistFacade(pid,{},[],startVideoId);
+});
+}
+function showPlaylistFacade(pid,meta,items,startVideoId){
+$("watch").style.display="block";
+$("nowtitle").textContent=state.queueTitle||"プレイリスト";
+$("nowmeta").textContent=meta.uploader||"";
+state.related=[];renderRelated();
+if(items.length){
+state.queue=items;
+var idx=0;
+if(startVideoId){for(var i=0;i<items.length;i++)if(items[i].id===startVideoId)idx=i}
+renderQueue();
+playQueueAt(idx);
+return;
+}
+/* Piped currently returns no items for playlists: get IDs from the
+official player after the user presses play, then control the queue. */
+renderQueue();
+var firstThumb=meta.thumbnailUrl||"";
+$("playerbox").innerHTML='<div id="facade">'+(firstThumb?'<img src="'+esc(firstThumb)+'" alt="">':"")+
+'<button class="play" type="button">▶ プレイリストを再生</button></div>';
+$("facade").onclick=function(){
+status("プレイリストを読み込み中…");
+createPlayer(null,pid,function(){
+pollPlaylistIds(pid,startVideoId,0);
+});
+};
+window.scrollTo(0,0);
+}
+function pollPlaylistIds(pid,startVideoId,tries){
+var ids=null;
+try{ids=player&&player.getPlaylist?player.getPlaylist():null}catch(e){}
+if(ids&&ids.length){
+state.nativePlaylist=false;
+state.queue=ids.map(function(id,i){return{id:id,title:"動画 "+(i+1),uploader:""}});
+var idx=0;
+if(startVideoId){var k=ids.indexOf(startVideoId);if(k>=0)idx=k}
+status("");
+playQueueAt(idx);
+fillQueueTitles(0);
+return;
+}
+if(tries<16){setTimeout(function(){pollPlaylistIds(pid,startVideoId,tries+1)},500);return}
+/* Could not read the queue: leave the official playlist player running,
+it auto-advances on its own. */
+state.nativePlaylist=true;
+status("キュー一覧は取得できませんでした。公式プレイヤーの自動再生で再生します。");
+renderQueue();
+}
+function fillQueueTitles(i){
+if(i>=state.queue.length)return;
+var v=state.queue[i];
+fetchTimeout("https://www.youtube.com/oembed?url="+encodeURIComponent("https://www.youtube.com/watch?v="+v.id)+"&format=json",6000)
+.then(function(j){v.title=j.title||v.title;v.uploader=j.author_name||"";renderQueue()})
+.catch(function(){})
+.then(function(){fillQueueTitles(i+1)});
+}
+
+/* ---- input parsing ---- */
+function parseInput(text){
+text=text.trim();
+var list=text.match(/[?&]list=([A-Za-z0-9_-]+)/);
+var vid=text.match(/(?:[?&]v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/);
+if(list)return{type:"playlist",id:list[1],videoId:vid?vid[1]:null};
+if(vid)return{type:"video",id:vid[1]};
+if(/^[A-Za-z0-9_-]{11}$/.test(text))return{type:"video",id:text};
+return{type:"search",q:text};
+}
+$("searchform").onsubmit=function(e){
+e.preventDefault();
+var text=$("q").value;if(!text.trim())return;
+var p=parseInput(text);
+if(p.type==="playlist")loadPlaylist(p.id,p.videoId);
+else if(p.type==="video")playVideo({id:p.id,title:"",uploader:""},{clearQueue:true});
+else doSearch(p.q);
+};
+$("logo").onclick=function(){$("q").value="";loadHome()};
+
+/* ---- controls ---- */
+function syncToggles(){
+$("tgl-auto").className=state.auto?"on":"";
+$("tgl-shuffle").className=state.shuffle?"on":"";
+$("tgl-rec").className=state.recAuto?"on":"";
+$("tgl-repeat").textContent="リピート: "+["オフ","全曲","1曲"][state.repeat];
+$("tgl-repeat").className=state.repeat?"on":"";
+$("quality").value=state.quality;
+}
+$("tgl-auto").onclick=function(){state.auto=!state.auto;saveSettings();syncToggles()};
+$("tgl-shuffle").onclick=function(){state.shuffle=!state.shuffle;saveSettings();syncToggles()};
+$("tgl-rec").onclick=function(){state.recAuto=!state.recAuto;saveSettings();syncToggles()};
+$("tgl-repeat").onclick=function(){state.repeat=(state.repeat+1)%3;saveSettings();syncToggles()};
+$("prev").onclick=function(){stepQueue(-1,false)};
+$("next").onclick=function(){
+if(state.nativePlaylist&&player&&player.nextVideo){player.nextVideo();return}
+stepQueue(1,false);
+};
+$("quality").onchange=function(){state.quality=$("quality").value;saveSettings();applyQuality()};
+
+/* ---- boot ---- */
+syncToggles();
+(function(){
+var params=new URLSearchParams(location.search);
+if(params.get("list"))loadPlaylist(params.get("list"),params.get("v"));
+else if(params.get("v"))playVideo({id:params.get("v"),title:"",uploader:""},{clearQueue:true});
+else if(params.get("q")){$("q").value=params.get("q");doSearch(params.get("q"))}
+loadHome();
+})();
+</script>
+</body>
+</html>

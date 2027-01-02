@@ -39,13 +39,15 @@
   body:has(#tab-design:checked) label[for="tab-design"],
   body:has(#tab-comment:checked) label[for="tab-comment"],
   body:has(#tab-stream:checked) label[for="tab-stream"],
-  body:has(#tab-thumb:checked) label[for="tab-thumb"]{background:var(--text);color:#11131c;border-color:var(--text)}
+  body:has(#tab-thumb:checked) label[for="tab-thumb"],
+  body:has(#tab-yt:checked) label[for="tab-yt"]{background:var(--text);color:#11131c;border-color:var(--text)}
   body:has(#tab-home:checked) #pack-home,
   body:has(#tab-ytlive:checked) #pack-ytlive,
   body:has(#tab-design:checked) #pack-design,
   body:has(#tab-comment:checked) #pack-comment,
   body:has(#tab-stream:checked) #pack-stream,
-  body:has(#tab-thumb:checked) #pack-thumb{display:block}
+  body:has(#tab-thumb:checked) #pack-thumb,
+  body:has(#tab-yt:checked) #pack-yt{display:block}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
   .card h2{margin:0 0 4px;font-size:20px}
@@ -159,6 +161,7 @@
   <input type="radio" name="pack" id="tab-comment"><label for="tab-comment">コメント表示</label>
   <input type="radio" name="pack" id="tab-stream"><label for="tab-stream">配信中ツール</label>
   <input type="radio" name="pack" id="tab-thumb"><label for="tab-thumb">サムネイル</label>
+  <input type="radio" name="pack" id="tab-yt"><label for="tab-yt">YouTube操作</label>
 </nav>
 
 <main>
@@ -452,6 +455,95 @@ FANBOX: https://example.fanbox.cc</textarea>
     <div class="card">
       <h2>コメント</h2>
       <div id="c-feed" class="feed-bubble"></div>
+    </div>
+  </div>
+</section>
+
+
+<!-- ============ YouTube操作 ============ -->
+<section class="pack" id="pack-yt">
+  <div class="grid">
+    <div class="card">
+      <h2>Googleログイン（YouTube連携）</h2>
+      <p class="desc">配信枠の作成・開始・終了、タイトル変更、サムネ設定、チャット投稿は、YouTube公式APIでこのページから直接操作できます。最初に自分のGoogle CloudでOAuthクライアントIDを作り、ここに入れてログインしてください。トークンはこのタブのメモリ内だけに保持されます。</p>
+      <label>OAuthクライアントID</label>
+      <input type="text" id="yt-client" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
+      <button class="act" onclick="ytLogin()">Googleでログイン</button>
+      <p class="desc" id="yt-status" style="margin-top:12px">未ログイン</p>
+      <details style="margin-top:10px">
+        <summary style="cursor:pointer;color:var(--cyan);font-weight:700">クライアントIDの作り方（初回だけ）</summary>
+        <p class="desc" style="margin-top:8px">
+        1. Google Cloud Consoleでプロジェクト作成<br>
+        2. 「YouTube Data API v3」を有効化<br>
+        3. OAuth同意画面を設定（テストユーザーに自分のアドレスを追加）<br>
+        4. 認証情報 → OAuthクライアントID（ウェブアプリケーション）を作成し、承認済みJavaScript生成元にこのページのオリジン（https://nainnpurasu1151-coder.github.io）を追加<br>
+        5. 発行されたクライアントIDを上の欄へ</p>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2>配信枠を作る</h2>
+      <p class="desc">タイトル・概要欄・公開範囲を決めて配信枠を作成し、ストリームキーを発行します。</p>
+      <label>タイトル</label>
+      <input type="text" id="yt-title" value="雑談配信">
+      <label>概要欄</label>
+      <textarea id="yt-desc">今日は雑談配信です。コメントお待ちしています！</textarea>
+      <div class="row">
+        <div><label>公開範囲</label>
+          <select id="yt-privacy">
+            <option value="public">公開</option>
+            <option value="unlisted">限定公開</option>
+            <option value="private">非公開</option>
+          </select></div>
+        <div><label>開始予定（空欄=今すぐ）</label>
+          <input type="text" id="yt-when" placeholder="2027-01-03T20:00"></div>
+      </div>
+      <button class="act" onclick="ytCreateBroadcast()">配信枠を作成</button>
+      <div class="urlbox" id="yt-broadcast-info">まだ作成していません</div>
+      <button class="sub" onclick="ytCopyStreamKey()">ストリームキーをコピー（OBSに貼る・他人に見せない）</button>
+    </div>
+
+    <div class="card">
+      <h2>配信の開始・終了</h2>
+      <p class="desc">OBSで配信ソフト側の開始をした後、ここでYouTube側をライブ開始に切り替えます。</p>
+      <label>配信ID（作成すると自動で入ります）</label>
+      <input type="text" id="yt-broadcast-id" placeholder="broadcast ID">
+      <button class="sub" onclick="ytTransition('testing')">テスト開始</button>
+      <button class="act" onclick="ytTransition('live')">ライブ開始</button>
+      <button class="sub" onclick="ytTransition('complete')">配信終了</button>
+      <p class="desc" id="yt-live-status" style="margin-top:12px"></p>
+    </div>
+
+    <div class="card">
+      <h2>タイトル・概要欄を変更</h2>
+      <label>動画ID（配信IDでも可）</label>
+      <input type="text" id="yt-video-id" placeholder="video ID">
+      <label>新しいタイトル</label>
+      <input type="text" id="yt-new-title">
+      <label>新しい概要欄</label>
+      <textarea id="yt-new-desc"></textarea>
+      <button class="act" onclick="ytUpdateVideo()">変更を反映</button>
+      <button class="sub" onclick="ytSetThumbnail()">サムネイルタブの画像をこの動画に設定</button>
+      <p class="desc" id="yt-update-status" style="margin-top:12px"></p>
+    </div>
+
+    <div class="card">
+      <h2>チャットに投稿</h2>
+      <p class="desc">配信中のチャットへ、自分のアカウントでコメントを投稿します。</p>
+      <label>配信URLまたは動画ID</label>
+      <input type="text" id="yt-chat-video" placeholder="https://www.youtube.com/watch?v=...">
+      <label>コメント</label>
+      <input type="text" id="yt-chat-msg" value="はじめます！よろしくお願いします">
+      <button class="act" onclick="ytPostChat()">チャットに投稿</button>
+      <p class="desc" id="yt-chat-status" style="margin-top:12px"></p>
+    </div>
+
+    <div class="card">
+      <h2>できること・できないこと</h2>
+      <p class="desc">
+      できる：配信枠作成、ストリームキー発行、開始・終了、タイトル・概要欄変更、サムネ設定、チャット投稿、コメント表示（コメント表示タブ）<br><br>
+      APIに無いためできない：収益化・メンバーシップの管理、スパチャの返金、チャンネル自体の設定変更の一部。これらはYouTube Studioでの操作が必要です。<br><br>
+      注意：APIには1日の利用上限（クォータ）があります。配信枠作成などは消費が大きいので、連打しないでください。</p>
     </div>
   </div>
 </section>
@@ -1194,6 +1286,143 @@ function renderStandby(q){
   tickClocks();
 }
 
+
+/* ---------- YouTube操作（OAuth + Data API） ---------- */
+let ytToken = "", ytStreamKey = "";
+function ytStatus(id, msg){ const el = document.getElementById(id); if(el) el.textContent = msg; }
+function loadGis(){
+  return new Promise((resolve, reject)=>{
+    if(window.google?.accounts?.oauth2) return resolve();
+    const sc = document.createElement("script");
+    sc.src = "https://accounts.google.com/gsi/client";
+    sc.onload = resolve; sc.onerror = reject;
+    document.head.append(sc);
+  });
+}
+async function ytLogin(){
+  const clientId = document.getElementById("yt-client").value.trim();
+  if(!clientId){ ytStatus("yt-status","クライアントIDを入れてください"); return; }
+  store.set("goma-yt-client", clientId);
+  ytStatus("yt-status","ログイン画面を開いています…");
+  try{
+    await loadGis();
+    const client = google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: "https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.force-ssl",
+      callback: async (resp)=>{
+        if(resp.error){ ytStatus("yt-status","ログイン失敗："+resp.error); return; }
+        ytToken = resp.access_token;
+        try{
+          const ch = await ytApi("GET","channels?part=snippet,statistics&mine=true");
+          const item = ch.items?.[0];
+          ytStatus("yt-status", item
+            ? `ログイン中：${item.snippet.title}（登録者 ${item.statistics?.subscriberCount ?? "?"}人）`
+            : "ログインしました（チャンネル情報なし）");
+        }catch(e){ ytStatus("yt-status","ログインしましたがチャンネル取得に失敗："+e.message); }
+      }
+    });
+    client.requestAccessToken();
+  }catch(e){ ytStatus("yt-status","Googleログインの読み込みに失敗しました"); }
+}
+async function ytApi(method, path, body){
+  if(!ytToken) throw new Error("先にGoogleログインしてください");
+  const r = await fetch("https://www.googleapis.com/youtube/v3/"+path, {
+    method,
+    headers:{Authorization:"Bearer "+ytToken, "Content-Type":"application/json"},
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const j = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(j.error?.message || ("HTTP "+r.status));
+  return j;
+}
+async function ytCreateBroadcast(){
+  const info = document.getElementById("yt-broadcast-info");
+  try{
+    info.textContent = "作成中…";
+    const when = document.getElementById("yt-when").value.trim();
+    const start = when ? new Date(when).toISOString() : new Date(Date.now()+60000).toISOString();
+    const bc = await ytApi("POST","liveBroadcasts?part=snippet,status,contentDetails",{
+      snippet:{title:document.getElementById("yt-title").value,
+               description:document.getElementById("yt-desc").value,
+               scheduledStartTime:start},
+      status:{privacyStatus:document.getElementById("yt-privacy").value, selfDeclaredMadeForKids:false},
+      contentDetails:{enableAutoStart:false, enableAutoStop:false}
+    });
+    const stream = await ytApi("POST","liveStreams?part=snippet,cdn",{
+      snippet:{title:document.getElementById("yt-title").value},
+      cdn:{ingestionType:"rtmp", resolution:"variable", frameRate:"variable"}
+    });
+    await ytApi("POST",`liveBroadcasts/bind?id=${bc.id}&part=id,contentDetails&streamId=${stream.id}`);
+    ytStreamKey = stream.cdn?.ingestionInfo?.streamName || "";
+    const rtmp = stream.cdn?.ingestionInfo?.ingestionAddress || "";
+    document.getElementById("yt-broadcast-id").value = bc.id;
+    document.getElementById("yt-video-id").value = bc.id;
+    document.getElementById("yt-chat-video").value = bc.id;
+    info.textContent = `配信枠を作成しました。視聴URL: https://www.youtube.com/watch?v=${bc.id} / RTMP: ${rtmp} / ストリームキー: ${ytStreamKey ? "発行済み（コピーボタンで取得）" : "取得失敗"}`;
+  }catch(e){ info.textContent = "作成失敗："+e.message; }
+}
+function ytCopyStreamKey(){
+  if(!ytStreamKey){ alert("先に配信枠を作成してください"); return; }
+  copyText(ytStreamKey);
+}
+async function ytTransition(to){
+  const id = document.getElementById("yt-broadcast-id").value.trim();
+  if(!id){ ytStatus("yt-live-status","配信IDを入れてください"); return; }
+  try{
+    ytStatus("yt-live-status","切り替え中…");
+    const r = await ytApi("POST",`liveBroadcasts/transition?broadcastStatus=${to}&id=${id}&part=id,status`);
+    ytStatus("yt-live-status",`状態：${r.status?.lifeCycleStatus || to}`);
+  }catch(e){ ytStatus("yt-live-status","切り替え失敗："+e.message+"（OBS側の映像が届いているか確認）"); }
+}
+async function ytUpdateVideo(){
+  const id = document.getElementById("yt-video-id").value.trim();
+  if(!id){ ytStatus("yt-update-status","動画IDを入れてください"); return; }
+  try{
+    ytStatus("yt-update-status","反映中…");
+    const cur = await ytApi("GET",`videos?part=snippet&id=${id}`);
+    const sn = cur.items?.[0]?.snippet;
+    if(!sn) throw new Error("動画が見つかりません");
+    const title = document.getElementById("yt-new-title").value.trim();
+    const desc = document.getElementById("yt-new-desc").value;
+    await ytApi("PUT","videos?part=snippet",{
+      id, snippet:{title:title||sn.title, description:desc||sn.description,
+                   categoryId:sn.categoryId, tags:sn.tags||[]}
+    });
+    ytStatus("yt-update-status","変更を反映しました");
+  }catch(e){ ytStatus("yt-update-status","失敗："+e.message); }
+}
+async function ytSetThumbnail(){
+  const id = document.getElementById("yt-video-id").value.trim();
+  if(!id || !ytToken){ ytStatus("yt-update-status","動画IDとログインが必要です"); return; }
+  try{
+    ytStatus("yt-update-status","サムネイル送信中…");
+    const blob = await new Promise(res=>document.getElementById("t-canvas").toBlob(res,"image/png"));
+    const r = await fetch(`https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${id}`,{
+      method:"POST",
+      headers:{Authorization:"Bearer "+ytToken, "Content-Type":"image/png"},
+      body:blob
+    });
+    if(!r.ok){ const j = await r.json().catch(()=>({})); throw new Error(j.error?.message||("HTTP "+r.status)); }
+    ytStatus("yt-update-status","サムネイルを設定しました");
+  }catch(e){ ytStatus("yt-update-status","失敗："+e.message); }
+}
+async function ytPostChat(){
+  const vid = parseVideoId(document.getElementById("yt-chat-video").value);
+  const msg = document.getElementById("yt-chat-msg").value.trim();
+  if(!vid || !msg){ ytStatus("yt-chat-status","配信URLとコメントを入れてください"); return; }
+  try{
+    ytStatus("yt-chat-status","投稿中…");
+    const v = await ytApi("GET",`videos?part=liveStreamingDetails&id=${vid}`);
+    const chatId = v.items?.[0]?.liveStreamingDetails?.activeLiveChatId;
+    if(!chatId) throw new Error("ライブチャットが見つかりません（配信中か確認）");
+    await ytApi("POST","liveChat/messages?part=snippet",{
+      snippet:{liveChatId:chatId, type:"textMessageEvent",
+               textMessageDetails:{messageText:msg}}
+    });
+    ytStatus("yt-chat-status","投稿しました");
+  }catch(e){ ytStatus("yt-chat-status","失敗："+e.message); }
+}
+
 /* ---------- Widget-only mode (OBS) ---------- */
 (function(){
   const q = new URLSearchParams(location.search);
@@ -1209,6 +1438,8 @@ function renderStandby(q){
   }
   const savedKey = store.get("goma-yt-key");
   if(savedKey) document.getElementById("c-key").value = savedKey;
+  const savedClient = store.get("goma-yt-client");
+  if(savedClient) document.getElementById("yt-client").value = savedClient;
   applyPro();
 })();
 </script>
